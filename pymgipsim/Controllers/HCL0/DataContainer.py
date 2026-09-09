@@ -84,21 +84,64 @@ class Data_PW:
     # T is the sample time, e.g. when T=5 it means the data are stored every 5 min
     pw = 36
 
-    def __init__(self, basal_pw=deque([0] * pw, maxlen=pw), bolus_pw=deque([0] * pw, maxlen=pw),
-                 fast_carb_pw=deque([], maxlen=pw), energy_expenditure_pw=deque([1] * pw, maxlen=pw),
-                 hypo_prob_pw=deque([], maxlen=pw), hyper_prob_pw=deque([], maxlen=pw),
-                 cgm_pw=deque([100] * pw, maxlen=pw), gut_absorption_rate_pw=deque([], maxlen=pw),
-                 meal_pw=deque([0] * pw, maxlen=pw), T=5):
+    def __init__(
+        self,
+        basal_pw=None,
+        bolus_pw=None,
+        fast_carb_pw=None,
+        energy_expenditure_pw=None,
+        hypo_prob_pw=None,
+        hyper_prob_pw=None,
+        cgm_pw=None,
+        gut_absorption_rate_pw=None,
+        meal_pw=None,
+        T=5
+    ):
+        self.basal_pw = (
+            deque([0] * self.pw, maxlen=self.pw)
+            if basal_pw is None else basal_pw
+        )
 
-        self.basal_pw = basal_pw
-        self.bolus_pw = bolus_pw
-        self.fast_carb_pw = fast_carb_pw
-        self.energy_expenditure_pw = energy_expenditure_pw
-        self.hypo_prob_pw = hypo_prob_pw
-        self.hyper_prob_pw = hyper_prob_pw
-        self.cgm_pw = cgm_pw
-        self.gut_absorption_rate_pw = gut_absorption_rate_pw
-        self.meal_pw = meal_pw
+        self.bolus_pw = (
+            deque([0] * self.pw, maxlen=self.pw)
+            if bolus_pw is None else bolus_pw
+        )
+
+        self.fast_carb_pw = (
+            deque([], maxlen=self.pw)
+            if fast_carb_pw is None else fast_carb_pw
+        )
+
+        self.energy_expenditure_pw = (
+            deque([1] * self.pw, maxlen=self.pw)
+            if energy_expenditure_pw is None else energy_expenditure_pw
+        )
+
+        self.hypo_prob_pw = (
+            deque([], maxlen=self.pw)
+            if hypo_prob_pw is None else hypo_prob_pw
+        )
+
+        self.hyper_prob_pw = (
+            deque([], maxlen=self.pw)
+            if hyper_prob_pw is None else hyper_prob_pw
+        )
+
+        self.cgm_pw = (
+            deque([100] * self.pw, maxlen=self.pw)
+            if cgm_pw is None else cgm_pw
+        )
+
+        self.gut_absorption_rate_pw = (
+            deque([], maxlen=self.pw)
+            if gut_absorption_rate_pw is None else gut_absorption_rate_pw
+        )
+
+        self.meal_pw = (
+            deque([0] * self.pw, maxlen=self.pw)
+            if meal_pw is None else meal_pw
+        )
+
         self.T = T
         self.push_num = 0
 
@@ -888,8 +931,18 @@ class Metric_Evaluator:
         # standard deviation
         return np.std(self.cgm_matrix, axis=1)
 
+if __name__ == "__main__":
+    a = Data_PW()
+    b = Data_PW()
 
-
+    print("cgm shared:", a.cgm_pw is b.cgm_pw)
+    print("basal shared:", a.basal_pw is b.basal_pw)
+    print("bolus shared:", a.bolus_pw is b.bolus_pw)
+    print("meal shared:", a.meal_pw is b.meal_pw)
+    print(
+        "energy expenditure shared:",
+        a.energy_expenditure_pw is b.energy_expenditure_pw
+    )
 
 
 
