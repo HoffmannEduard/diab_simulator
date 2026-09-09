@@ -6,6 +6,7 @@ from pymgipsim.Utilities.units_conversions_constants import UnitConversion
 from pymgipsim.Utilities.Scenario import scenario
 from pymgipsim.InputGeneration.signal import Signal
 from pymgipsim.VirtualPatient.Models import T1DM
+from pymgipsim.Controllers.HCL0.SimpleSafetyWrapper import SimpleSafetyWrapper
 
 
 class VanillaMPC:
@@ -36,6 +37,11 @@ class VanillaMPC:
 
         self.linear_model = Linear_State_Space_Model(T=self.T)
         self.mpc_obj_fcn_params = MPC_Objective_Function_Params(prediction_horizon=self.prediction_horizon, Q_e=1)
+        self.safety_wrapper = SimpleSafetyWrapper(
+            bg_high_threshold=180.0,
+            patient_idx=patient_idx,
+            print_every=24
+        )
 
 
     def mpc_execute(self):
@@ -416,9 +422,39 @@ class VanillaMPC:
 
         self.update_linear_model()
         basal, bolus = self.mpc_execute()
+
         self.pw_data_object.push_basal(basal)
         self.pw_data_object.push_bolus(bolus)
-        # insulin = MPC_Controller_01.get_insulin_input_mU_min(basal, bolus)
-        insulin_rate = UnitConversion.insulin.Uhr_to_mUmin(basal)+UnitConversion.insulin.U_to_mU(bolus)/self.T
-        inputs[patient_idx,3,sample:sample+self.T] = insulin_rate
+
+        # Insulinrate, die der MPC eigentlich ausgeben möchte
+        proposed_insulin_rate = (
+            UnitConversion.insulin.Uhr_to_mUmin(basal)
+            + UnitConversion.insulin.U_to_mU(bolus) / self.T
+        )
+
+        # BG-Trend aus aktuellem und vorherigem CGM-Wert
+        cgm_history = self.pw_data_object.get_cgm_pw()
+
+        if self.pw_data_object.push_num >= 2:
+            bg_rate = (
+                cgm_history[-1] - cgm_history[-2]
+            ) / self.T
+        else:
+            bg_rate = None
+
+        # Safety Wrapper aufrufen
+        safe_insulin_rate = self.safety_wrapper.evaluate(
+            bg=G,
+            proposed_insulin=proposed_insulin_rate,
+            bg_rate=bg_rate,
+            sample=sample
+        )
+
+        # Wert nach Wrapper an den Simulator weitergeben
+        inputs[
+            patient_idx,
+            3,
+            sample:sample+self.T
+        ] = safe_insulin_rate
+
         return
