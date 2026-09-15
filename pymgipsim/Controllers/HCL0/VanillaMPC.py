@@ -7,6 +7,7 @@ from pymgipsim.Utilities.Scenario import scenario
 from pymgipsim.InputGeneration.signal import Signal
 from pymgipsim.VirtualPatient.Models import T1DM
 from pymgipsim.Controllers.HCL0.SimpleSafetyWrapper import SimpleSafetyWrapper
+from pymgipsim.Controllers.HCL0.FaultInjector import FaultInjector
 
 
 class VanillaMPC:
@@ -37,11 +38,26 @@ class VanillaMPC:
 
         self.linear_model = Linear_State_Space_Model(T=self.T)
         self.mpc_obj_fcn_params = MPC_Objective_Function_Params(prediction_horizon=self.prediction_horizon, Q_e=1)
+
+        #=====================================================
+        #=== Eigener Safety-Wrapper ==========================
+        #=====================================================
         self.safety_wrapper = SimpleSafetyWrapper(
             bg_high_threshold=180.0,
             patient_idx=patient_idx,
-            print_every=24
+            print_every=12,
+            # Schalter, um Intervention zu aktivieren / deaktivieren
+            intervention_enabled=True
         )
+        #=======================================================
+        #=== Fault Injector beachten! ==========================
+        #=======================================================
+        self.fault_injector = FaultInjector(
+            start_sample=1075,
+            end_sample=1205,
+            fault_rate=100.0
+        )
+        # ======================================================
 
 
     def mpc_execute(self):
@@ -432,6 +448,15 @@ class VanillaMPC:
             + UnitConversion.insulin.U_to_mU(bolus) / self.T
         )
 
+        #====================================================
+        #==== FAULT INJECTOR AUFRUF BEACHTEN ================
+        #====================================================
+        proposed_insulin_rate = self.fault_injector.apply(
+            proposed_insulin=proposed_insulin_rate,
+            sample=sample,
+            patient_idx=patient_idx
+        )
+
         # BG-Trend aus aktuellem und vorherigem CGM-Wert
         cgm_history = self.pw_data_object.get_cgm_pw()
 
@@ -447,10 +472,15 @@ class VanillaMPC:
             bg=G,
             proposed_insulin=proposed_insulin_rate,
             bg_rate=bg_rate,
-            sample=sample
+            sample=sample,
+            interval_minutes=self.T
         )
 
-        # Wert nach Wrapper an den Simulator weitergeben
+        self.safety_wrapper.record_delivery(
+            insulin_rate_mU_min=safe_insulin_rate,
+            interval_minutes=self.T
+        )
+
         inputs[
             patient_idx,
             3,

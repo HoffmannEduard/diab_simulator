@@ -51,7 +51,12 @@ if 'args' not in st.session_state:
     with st.spinner('Initialization...'):
         args = generate_parser_cli().parse_args()  # Hardcoded selection of singlescale
         args.model_name = "T1DM.ExtHovorka"  # Select Hovorka model
-        args.patient_names = ["Patient_1","Patient_2","Patient_3","Patient_4"]
+        args.patient_names = [
+            "Patient_1",
+            #"Patient_2",
+            #"Patient_3",
+            #"Patient_4"
+            ]
         st.session_state.args = args
         subprocess.run(['python', 'initialization.py'])
         _, _, _, st.session_state.results_folder_path = simulation_folder.create_simulation_results_folder(results_path)

@@ -9,7 +9,7 @@ def therapies():
     if st.session_state.args.model_name == T1DM.ExtHovorka.Model.name:
         option = st.selectbox(
             "Insulin therapy options",
-            ("💉 Multiple daily injections","💉 Multiple daily injections (stochastic)", "📱 Sensor augmented pump therapy", "📱 Hybrid closed-loop"),
+            ("📱 Hybrid closed-loop", "💉 Multiple daily injections","💉 Multiple daily injections (stochastic)", "📱 Sensor augmented pump therapy"),
         )
         if "💉 Multiple daily injections"==option:
             st.session_state.args.controller_name = OpenLoop.controller.Controller.name
