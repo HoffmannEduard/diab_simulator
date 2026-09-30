@@ -46,17 +46,19 @@ class VanillaMPC:
             bg_high_threshold=180.0,
             patient_idx=patient_idx,
             print_every=12,
+            tmaxI=self.hovorka_params.TmaxI,
+            basal_rate_U_hr=self.demographic_info.get_basal_rate(),
             # Schalter, um Intervention zu aktivieren / deaktivieren
-            intervention_enabled=True
+            intervention_enabled=False
         )
         #=======================================================
         #=== Fault Injector beachten! ==========================
         #=======================================================
-        self.fault_injector = FaultInjector(
-            start_sample=1075,
-            end_sample=1205,
-            fault_rate=100.0
-        )
+        #self.fault_injector = FaultInjector(
+        #    start_sample=1075,
+        #    end_sample=1205,
+        #    fault_rate=100.0
+        #)
         # ======================================================
 
 
@@ -451,11 +453,11 @@ class VanillaMPC:
         #====================================================
         #==== FAULT INJECTOR AUFRUF BEACHTEN ================
         #====================================================
-        proposed_insulin_rate = self.fault_injector.apply(
-            proposed_insulin=proposed_insulin_rate,
-            sample=sample,
-            patient_idx=patient_idx
-        )
+        #proposed_insulin_rate = self.fault_injector.apply(
+        #    proposed_insulin=proposed_insulin_rate,
+        #    sample=sample,
+        #    patient_idx=patient_idx
+        #)
 
         # BG-Trend aus aktuellem und vorherigem CGM-Wert
         cgm_history = self.pw_data_object.get_cgm_pw()

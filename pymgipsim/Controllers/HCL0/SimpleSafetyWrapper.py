@@ -1,6 +1,6 @@
-from collections import deque
 from dataclasses import dataclass
 from enum import Enum
+import numpy as np
 
 
 @dataclass
@@ -93,6 +93,8 @@ class SimpleSafetyWrapper:
         bg_high_threshold=180.0,
         patient_idx=0,
         print_every=12,
+        tmaxI=None,
+        basal_rate_U_hr=None,
         intervention_enabled=True
     ):
         # Schwellenwert wird momentan nur für die Statistik verwendet.
@@ -103,6 +105,19 @@ class SimpleSafetyWrapper:
 
         # Nur jeden n-ten Wrapper-Aufruf ausgeben.
         self.print_every = max(1, int(print_every))
+
+        # Patientenspezifischer Parameter des Hovorka-Modells
+        self.tmaxI = tmaxI
+
+        #Basalrate des virtuellen Patienten
+        self.basal_rate_U_hr = basal_rate_U_hr
+
+        # Basalrate von U/h in U/min umrechnen
+        self.basal_rate_U_min = self.basal_rate_U_hr / 60.0
+
+        # Hovorka-Insulinkompartimente im basalen Gleichgewicht
+        self.S1 = self.basal_rate_U_min * self.tmaxI
+        self.S2 = self.basal_rate_U_min * self.tmaxI
 
         # Schalter für Safety-Wrapper (Eingreifen ja/nein)
         self.intervention_enabled = intervention_enabled
@@ -124,14 +139,6 @@ class SimpleSafetyWrapper:
         # ca. 3 Stunden nomineller Basalversorgung.
         self.iob_high_threshold = 3.4
 
-        # Speichert die tatsächlich abgegebenen Insulinmengen.
-        #
-        # 72 Einträge * 5 Minuten = 360 Minuten = 6 Stunden.
-        #
-        # Jeder Eintrag enthält Insulin in Units (U),
-        # NICHT die Insulinrate in mU/min.
-        self.delivered_insulin_history = deque(maxlen=72)
-
         # Wird benötigt, um dIOB/dt zu berechnen.
         self.previous_iob = None
 
@@ -143,38 +150,51 @@ class SimpleSafetyWrapper:
     # Insulinhistorie
     # ------------------------------------------------------------------
 
-    def record_delivery(
+    def update_insulin_compartments(
         self,
         insulin_rate_mU_min,
         interval_minutes=5
     ):
         """
-        Speichert die tatsächlich abgegebene Insulinmenge.
-
-        Parameter
-        ---------
-        insulin_rate_mU_min:
-            Insulinrate in mU/min.
-
-        interval_minutes:
-            Dauer, für die diese Insulinrate abgegeben wird.
-            In unserem HCL0 normalerweise 5 Minuten.
-
-        Beispiel:
-            16 mU/min * 5 min = 80 mU = 0.08 U
+        Aktualisiert die beiden Hovorka-Insulinkompartimente
+        anhand der tatsächlich abgegebenen Insulinrate.
         """
 
-        # Insulinrate -> abgegebene Insulinmenge in mU.
-        insulin_mU = (
-            float(insulin_rate_mU_min)
-            * interval_minutes
+        # Umrechnung von mU/min in U/min
+        u = float(insulin_rate_mU_min) / 1000.0
+
+        # Patientenspezifischer Insulinaufnahmeparameter
+        tau = self.tmaxI
+
+        # Zeitintervall
+        dt = interval_minutes
+
+        # Exakte Aktualisierung bei konstanter Insulinrate
+        a = np.exp(-dt / tau)
+
+        old_S1 = self.S1
+        old_S2 = self.S2
+
+        self.S1 = (
+            a * old_S1
+            + u * tau * (1 - a)
         )
 
-        # mU -> U.
-        insulin_U = insulin_mU / 1000.0
+        self.S2 = (
+            a * (old_S2 + old_S1 * dt / tau)
+            + u * tau * (1 - a * (1 + dt / tau))
+        )
 
-        # Tatsächlich abgegebene Menge speichern.
-        self.delivered_insulin_history.append(insulin_U)
+    def record_delivery(
+        self,
+        insulin_rate_mU_min,
+        interval_minutes=5
+    ):
+
+        self.update_insulin_compartments(
+            insulin_rate_mU_min=insulin_rate_mU_min,
+            interval_minutes=interval_minutes
+        )
 
     # ------------------------------------------------------------------
     # IOB
@@ -186,46 +206,13 @@ class SimpleSafetyWrapper:
         action_duration_minutes=360
     ):
         """
-        Schätzt das aktuell aktive Insulin (IOB).
+        Berechnet das noch nicht absorbierte Insulin
+        anhand der beiden Hovorka-Kompartimente.
 
-        Momentan wird ein einfaches lineares Modell verwendet:
-
-            neue Dosis -> 100 % aktiv
-            ...
-            nach 6 Stunden -> 0 % aktiv
-
-        Eine 3 Stunden alte Dosis zählt bei einer Wirkdauer
-        von 6 Stunden beispielsweise noch zu 50 %.
-
-        Rückgabewert:
-            geschätztes IOB in Units (U)
+        Einheit: U
         """
 
-        iob = 0.0
-
-        # deque -> Liste, damit wir sie rückwärts durchlaufen können.
-        history = list(self.delivered_insulin_history)
-
-        # Neueste Dosis zuerst.
-        for index, dose_u in enumerate(reversed(history)):
-
-            # Alter dieser Dosis.
-            age_minutes = index * interval_minutes
-
-            # Anteil, der laut einfachem linearem Modell
-            # noch aktiv ist.
-            remaining_fraction = max(
-                0.0,
-                1.0 - (
-                    age_minutes
-                    / action_duration_minutes
-                )
-            )
-
-            # Aktiven Anteil der Dosis zum IOB addieren.
-            iob += dose_u * remaining_fraction
-
-        return iob
+        return self.S1 + self.S2
 
     def estimate_diob_dt(
         self,
@@ -414,8 +401,6 @@ class SimpleSafetyWrapper:
                 else f"{state.diob_dt:.4f}"
             )
 
-            total_history = sum(self.delivered_insulin_history)
-
             print(
                 f"[W0 State | Patient {self.patient_idx}] "
                 f"sample={sample_text} | "
@@ -424,7 +409,6 @@ class SimpleSafetyWrapper:
                 f"dBG/dt={bg_rate_text} mg/dL/min | "
             )
             print(
-                f"6h_total={total_history:.3f} U | "
                 f"IOB={state.iob:.3f} U | "
                 f"dIOB/dt={diob_text} U/min | "
                 f"IOB_high={state.iob > self.iob_high_threshold} | "
