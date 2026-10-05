@@ -53,7 +53,7 @@ if 'args' not in st.session_state:
         args.model_name = "T1DM.ExtHovorka"  # Select Hovorka model
         args.patient_names = [
             "Patient_1",
-            "Patient_2",
+            #"Patient_2",
             #"Patient_3",
             #"Patient_4"
             ]

@@ -20,8 +20,6 @@ class FaultInjector:
         if self.start_sample <= sample < self.end_sample:
             print(
                 f"[FAULT INJECTION] Patient {patient_idx} | "
-                f"sample={sample} | "
-                f"original={proposed_insulin:.3f} mU/min"
             )
 
             return self.fault_rate
