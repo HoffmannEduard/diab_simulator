@@ -1,78 +1,133 @@
+
 class BaselineSafetyRules:
     """
-    Vorläufige PoC-Regeln für die Safety-Bewertung.
+    Baseline-Safety-Regeln ohne Meal-/Activity-Kontext.
 
-    Die konkreten Grenzwerte werden später aus der Literatur abgeleitet.
+    Zweistufige Bewertung:
+    1. Physiologischer Safety State
+    2. Vorgeschlagene Insulinaktion im jeweiligen State
+
+    WARNING:
+        BG zwischen Target und Safety-Grenze.
+        Zusätzlich müssen Trend und IOB_excess auf ein
+        mögliches Risiko hinweisen.
+
+    CRITICAL:
+        BG außerhalb der definierten Safety-Grenzen.
+        Die Erkennung ist unabhängig von Trend und IOB.
+
+    Noch keine aktive Mitigation.
     """
 
-    HAZARD_HYPO = "H1_HYPO_RISK"
-    HAZARD_HYPER = "H2_HYPER_RISK"
+    # Physiologische Zustände
+    STATE_NORMAL = "NORMAL"
+    STATE_HYPO_WARNING = "HYPO_WARNING"
+    STATE_HYPO_CRITICAL = "HYPO_CRITICAL"
+    STATE_HYPER_WARNING = "HYPER_WARNING"
+    STATE_HYPER_CRITICAL = "HYPER_CRITICAL"
 
-    UCA_OVERDELIVERY = "R1_OVERDELIVERY"
-    UCA_UNDERDELIVERY = "R2_UNDERDELIVERY"
+    # Bewertung der vorgeschlagenen Aktion
+    ACTION_SAFE = "SAFE_ACTION"
+    ACTION_UNSAFE_OVERDELIVERY = "UNSAFE_OVERDELIVERY"
+    ACTION_UNSAFE_UNDERDELIVERY = "UNSAFE_UNDERDELIVERY"
 
     def __init__(
         self,
-        bg_low_threshold=75.0,
+        bg_target=110.0,
+        bg_low_threshold=70.0,
         bg_high_threshold=180.0,
     ):
+        self.bg_target = float(bg_target)
         self.bg_low_threshold = float(bg_low_threshold)
         self.bg_high_threshold = float(bg_high_threshold)
 
+        if not (
+            self.bg_low_threshold
+            < self.bg_target
+            < self.bg_high_threshold
+        ):
+            raise ValueError(
+                "Es muss gelten: BG_low < BG_target < BG_high."
+            )
+
+    def assess_state(self, state):
+        """
+        Bewertet ausschließlich den physiologischen Zustand.
+        """
+
+        bg = state.bg
+        bg_rate = state.bg_rate
+        iob_excess = state.iob_excess
+
+        # Critical hat Vorrang vor Warning.
+        # Trend und IOB werden hierfür nicht benötigt.
+        if bg < self.bg_low_threshold:
+            return self.STATE_HYPO_CRITICAL
+
+        if bg > self.bg_high_threshold:
+            return self.STATE_HYPER_CRITICAL
+
+        # Ohne BG-Trend ist keine Warning-Bewertung möglich.
+        if bg_rate is None:
+            return self.STATE_NORMAL
+
+        # Hypo Warning:
+        # BG unter Target, aber noch nicht unter der Safety-Grenze.
+        if (
+            self.bg_low_threshold <= bg < self.bg_target
+            and bg_rate < 0.0
+            and iob_excess > 0.0
+        ):
+            return self.STATE_HYPO_WARNING
+
+        # Hyper Warning:
+        # BG über Target, aber noch innerhalb der Safety-Grenze.
+        if (
+            self.bg_target < bg <= self.bg_high_threshold
+            and bg_rate > 0.0
+            and iob_excess < 0.0
+        ):
+            return self.STATE_HYPER_WARNING
+
+        return self.STATE_NORMAL
+
+    def assess_action(self, state, safety_state):
+        """
+        Bewertet die vorgeschlagene Aktion im Safety State.
+
+        Die Critical-Zustände bedeuten nicht automatisch,
+        dass die aktuelle Controlleraktion unsafe ist.
+        """
+
+        proposed_excess = state.proposed_excess
+
+        if safety_state in (
+            self.STATE_HYPO_WARNING,
+            self.STATE_HYPO_CRITICAL,
+        ):
+            if proposed_excess > 0.0:
+                return self.ACTION_UNSAFE_OVERDELIVERY
+
+        if safety_state in (
+            self.STATE_HYPER_WARNING,
+            self.STATE_HYPER_CRITICAL,
+        ):
+            if proposed_excess < 0.0:
+                return self.ACTION_UNSAFE_UNDERDELIVERY
+
+        return self.ACTION_SAFE
+
     def assess(self, state):
         """
-        Returns
-        -------
-        tuple[bool, str | None]
-            (unsafe, rule_id)
+        Returns:
+            (safety_state, action_assessment)
         """
 
-        if state.bg_rate is None:
-            return False, None
+        safety_state = self.assess_state(state)
 
-        # ------------------------------------------------------
-        # H1: Hypoglykämie-Risiko / gefährlicher Zustand
-        # ------------------------------------------------------
-        if (
-            state.bg < self.bg_low_threshold
-            and state.bg_rate < 0.0
-        ):
-            return True, self.HAZARD_HYPO
+        action_assessment = self.assess_action(
+            state=state,
+            safety_state=safety_state,
+        )
 
-        # ------------------------------------------------------
-        # H2: Hyperglykämie-Risiko / gefährlicher Zustand
-        # ------------------------------------------------------
-        if (
-            state.bg > self.bg_high_threshold
-            and state.bg_rate > 0.0
-        ):
-            return True, self.HAZARD_HYPER
-
-        # ------------------------------------------------------
-        # R1: Unsafe Overdelivery
-        #
-        # Noch kein Hazard, aber fallender BG + überschüssiges
-        # Insulin + weitere Insulinzufuhr.
-        # ------------------------------------------------------
-        if (
-            state.bg < self.bg_low_threshold
-            and state.bg_rate < 0.0
-            and state.iob_excess > 0.0
-            and state.proposed_excess > 0.0
-        ):
-            return True, self.UCA_OVERDELIVERY
-
-        # ------------------------------------------------------
-        # R2: Unsafe Underdelivery
-        # ------------------------------------------------------
-        if (
-            state.diob_dt is not None
-            and state.bg > self.bg_high_threshold
-            and state.bg_rate > 0.0
-            and state.iob_excess < 0.0
-            and state.diob_dt <= 0.0
-            and state.proposed_excess < 0.0
-        ):
-            return True, self.UCA_UNDERDELIVERY
-
-        return False, None
+        return safety_state, action_assessment

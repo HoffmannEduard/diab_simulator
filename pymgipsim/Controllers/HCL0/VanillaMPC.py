@@ -43,11 +43,22 @@ class VanillaMPC:
         self.linear_model = Linear_State_Space_Model(T=self.T)
         self.mpc_obj_fcn_params = MPC_Objective_Function_Params(prediction_horizon=self.prediction_horizon, Q_e=1)
 
+
+        # =====================================================
+        # CUSTOM: Fault Injector
+        # =====================================================
+        self.fault_injection_enabled = True
+
+        self.fault_injector = FaultInjector(
+            start_sample=1075,
+            end_sample=1265,
+            fault_rate=100.0
+        )
+
         # =====================================================
         # CUSTOM: Simple Safety Wrapper
         # =====================================================
         self.safety_wrapper = SimpleSafetyWrapper(
-            bg_high_threshold=180.0,
             patient_idx=patient_idx,
             tmaxI=self.hovorka_params.TmaxI,
             basal_rate_U_hr=self.demographic_info.get_basal_rate(),
@@ -56,16 +67,6 @@ class VanillaMPC:
             intervention_enabled=False
         )
 
-        # =====================================================
-        # CUSTOM: Fault Injector
-        # =====================================================
-        self.fault_injection_enabled = False
-
-        self.fault_injector = FaultInjector(
-            start_sample=1075,
-            end_sample=1205,
-            fault_rate=100.0
-        )
 
 
     def mpc_execute(self):

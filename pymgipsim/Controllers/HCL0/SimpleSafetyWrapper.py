@@ -1,5 +1,4 @@
 from dataclasses import dataclass, field
-from enum import Enum
 
 import numpy as np
 
@@ -11,13 +10,18 @@ class WrapperStats:
     """Laufzeitstatistiken der Safety-Bewertung."""
 
     calls: int = 0
-    safe_count: int = 0
-    unsafe_count: int = 0
+
+    normal_state_count: int = 0
+    hazard_state_count: int = 0
+
+    safe_action_count: int = 0
+    unsafe_action_count: int = 0
 
     bg_sum: float = 0.0
     proposed_insulin_sum: float = 0.0
 
-    rule_counts: dict[str, int] = field(default_factory=dict)
+    hazard_counts: dict[str, int] = field(default_factory=dict)
+    action_counts: dict[str, int] = field(default_factory=dict)
 
     @property
     def mean_bg(self):
@@ -28,8 +32,12 @@ class WrapperStats:
         return self.proposed_insulin_sum / self.calls if self.calls else 0.0
 
     @property
-    def unsafe_rate(self):
-        return self.unsafe_count / self.calls if self.calls else 0.0
+    def hazard_rate(self):
+        return self.hazard_state_count / self.calls if self.calls else 0.0
+
+    @property
+    def unsafe_action_rate(self):
+        return self.unsafe_action_count / self.calls if self.calls else 0.0
 
 
 @dataclass
@@ -48,15 +56,8 @@ class WrapperState:
     iob_excess: float
     diob_dt: float | None
 
-    proposed_insulin: float
+    proposed_insulin: float # zu bewertende Controller-Aktion
     proposed_excess: float
-
-
-class SafetyDecision(Enum):
-    """Ergebnis der Safety-Bewertung."""
-
-    SAFE = "SAFE"
-    UNSAFE = "UNSAFE"
 
 
 class SimpleSafetyWrapper:
@@ -74,7 +75,6 @@ class SimpleSafetyWrapper:
 
     def __init__(
         self,
-        bg_high_threshold=180.0,
         patient_idx=0,
         print_every=12,
         tmaxI=None,
@@ -83,7 +83,6 @@ class SimpleSafetyWrapper:
         target_bg_mg_dl=None,
         intervention_enabled=False,
     ):
-        self.bg_high_threshold = float(bg_high_threshold)
         self.patient_idx = int(patient_idx)
         self.print_every = max(1, int(print_every))
 
@@ -123,15 +122,16 @@ class SimpleSafetyWrapper:
         self.previous_iob = None
 
         self.safety_rules = BaselineSafetyRules(
-            bg_low_threshold=75.0,
-            bg_high_threshold=self.bg_high_threshold,
+            bg_target=self.target_bg_mg_dl,
+            bg_low_threshold=70.0,
+            bg_high_threshold=180.0,
         )
 
         self.stats = WrapperStats()
 
         self.last_state = None
-        self.last_decision = None
-        self.last_rule_id = None
+        self.last_safety_state = None
+        self.last_action_assessment = None
 
     # ------------------------------------------------------------------
     # Hovorka-basierte Insulinkompartimente
@@ -299,17 +299,15 @@ class SimpleSafetyWrapper:
     # Safety-Bewertung
     # ------------------------------------------------------------------
 
-    def decide(self, state):
-        """Bewertet den Zustand über das Baseline-Regelwerk."""
+    def assess(self, state):
+        """Bewertet Safety State und Controlleraktion getrennt."""
 
-        unsafe, rule_id = self.safety_rules.assess(state)
+        safety_state, action_assessment = self.safety_rules.assess(state)
 
-        self.last_rule_id = rule_id
+        self.last_safety_state = safety_state
+        self.last_action_assessment = action_assessment
 
-        if unsafe:
-            return SafetyDecision.UNSAFE
-
-        return SafetyDecision.SAFE
+        return safety_state, action_assessment
 
     def evaluate(
         self,
@@ -339,22 +337,49 @@ class SimpleSafetyWrapper:
             iob_excess=state.iob_excess,
         )
 
-        decision = self.decide(state)
-        self.last_decision = decision
+        safety_state, action_assessment = self.assess(state)
 
         # Statistik
         self.stats.calls += 1
         self.stats.bg_sum += state.bg
         self.stats.proposed_insulin_sum += state.proposed_insulin
 
-        if decision == SafetyDecision.UNSAFE:
-            self.stats.unsafe_count += 1
+        # Safety State
+        if safety_state == BaselineSafetyRules.STATE_NORMAL:
+            self.stats.normal_state_count += 1
+        else:
+            self.stats.hazard_state_count += 1
 
-            if self.last_rule_id is not None:
-                self.stats.rule_counts[self.last_rule_id] = (
-                    self.stats.rule_counts.get(self.last_rule_id, 0) + 1
-                )
+            self.stats.hazard_counts[safety_state] = (
+                self.stats.hazard_counts.get(safety_state, 0) + 1
+            )
 
+        # Controller Action
+        if action_assessment == BaselineSafetyRules.ACTION_SAFE:
+            self.stats.safe_action_count += 1
+        else:
+            self.stats.unsafe_action_count += 1
+
+            self.stats.action_counts[action_assessment] = (
+                self.stats.action_counts.get(action_assessment, 0) + 1
+            )
+
+        
+        # Safety State und Action Assessment ausgeben
+        if safety_state != BaselineSafetyRules.STATE_NORMAL:
+            print(
+                f"[SAFETY STATE | {safety_state} | "
+                f"{action_assessment} | Patient {self.patient_idx}] "
+                f"BG={state.bg:.1f} mg/dL | "
+                f"dBG/dt="
+                f"{state.bg_rate if state.bg_rate is not None else float('nan'):.3f} "
+                f"mg/dL/min | "
+                f"IOB_excess={state.iob_excess:.3f} U"
+            )
+
+
+        # Unsichere Controlleraktion ausgeben
+        if action_assessment != BaselineSafetyRules.ACTION_SAFE:
             allowance_text = (
                 "n/a"
                 if allowable_extra_insulin_U is None
@@ -362,23 +387,12 @@ class SimpleSafetyWrapper:
             )
 
             print(
-                f"[UNSAFE | {self.last_rule_id} | "
+                f"[UNSAFE ACTION | {action_assessment} | "
                 f"Patient {self.patient_idx}] "
-                f"BG={state.bg:.1f} mg/dL | "
-                f"dBG/dt="
-                f"{state.bg_rate if state.bg_rate is not None else float('nan'):.3f} "
-                f"mg/dL/min | "
-                f"IOB_excess={state.iob_excess:.3f} U | "
-                f"dIOB/dt="
-                f"{state.diob_dt if state.diob_dt is not None else float('nan'):.4f} "
-                f"U/min | "
                 f"proposed={state.proposed_insulin:.3f} mU/min | "
                 f"proposed_excess={state.proposed_excess:.3f} mU/min | "
                 f"IOB_allowance={allowance_text}"
             )
-
-        else:
-            self.stats.safe_count += 1
 
         # Regelmäßige Zustandsausgabe für Debugging
         if self.stats.calls % self.print_every == 0:
@@ -403,7 +417,8 @@ class SimpleSafetyWrapper:
                 f"dIOB/dt={diob_text} U/min | "
                 f"proposed={state.proposed_insulin:.1f} mU/min | "
                 f"proposed_excess={state.proposed_excess:.1f} mU/min | "
-                f"decision={decision.value}"
+                f"state={safety_state} | "
+                f"action={action_assessment}"
             )
 
         # Noch keine aktive Mitigation.
@@ -413,27 +428,88 @@ class SimpleSafetyWrapper:
     # Statistik
     # ------------------------------------------------------------------
 
+    
     def print_summary(self):
-        """Gibt eine kurze Zusammenfassung der Safety-Bewertung aus."""
+        """Zusammenfassung der Safety-Bewertung."""
+
+        stats = self.stats
 
         print()
         print("========== Safety Wrapper Summary ==========")
-        print(f"Patient:            {self.patient_idx}")
-        print(f"Wrapper-Aufrufe:    {self.stats.calls}")
-        print(f"SAFE:               {self.stats.safe_count}")
-        print(f"UNSAFE:             {self.stats.unsafe_count}")
-        print(
-            f"Unsafe-Rate:        "
-            f"{self.stats.unsafe_rate * 100:.2f} %"
+        print(f"Patient:                {self.patient_idx}")
+        print(f"Wrapper-Aufrufe:        {stats.calls}")
+
+        print()
+        print("--- Safety States ---")
+
+        states = [
+            BaselineSafetyRules.STATE_NORMAL,
+            BaselineSafetyRules.STATE_HYPO_WARNING,
+            BaselineSafetyRules.STATE_HYPO_CRITICAL,
+            BaselineSafetyRules.STATE_HYPER_WARNING,
+            BaselineSafetyRules.STATE_HYPER_CRITICAL,
+        ]
+
+        for safety_state in states:
+            if safety_state == BaselineSafetyRules.STATE_NORMAL:
+                count = stats.normal_state_count
+            else:
+                count = stats.hazard_counts.get(safety_state, 0)
+
+            percentage = (
+                100.0 * count / stats.calls
+                if stats.calls else 0.0
+            )
+
+            print(
+                f"{safety_state:<22}"
+                f"{count:>6} ({percentage:>6.2f} %)"
+            )
+
+        risk_count = stats.hazard_state_count
+        risk_percentage = (
+            100.0 * risk_count / stats.calls
+            if stats.calls else 0.0
         )
 
-        for rule_id, count in self.stats.rule_counts.items():
-            print(f"{rule_id}: {count}")
-
-        print(f"Mittlerer BG:       {self.stats.mean_bg:.2f} mg/dL")
+        print("--------------------------------------------")
         print(
-            f"Mittlere Proposed:  "
-            f"{self.stats.mean_proposed_insulin:.3f} mU/min"
+            f"{'TOTAL RISK STATES':<22}"
+            f"{risk_count:>6} ({risk_percentage:>6.2f} %)"
         )
+
+        print()
+        print("--- Action Assessments ---")
+
+        actions = [
+            BaselineSafetyRules.ACTION_SAFE,
+            BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
+            BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
+        ]
+
+        for action in actions:
+            if action == BaselineSafetyRules.ACTION_SAFE:
+                count = stats.safe_action_count
+            else:
+                count = stats.action_counts.get(action, 0)
+
+            percentage = (
+                100.0 * count / stats.calls
+                if stats.calls else 0.0
+            )
+
+            print(
+                f"{action:<22}"
+                f"{count:>6} ({percentage:>6.2f} %)"
+            )
+
+        print()
+        print("--- Averages ---")
+        print(f"Mean BG:                {stats.mean_bg:.2f} mg/dL")
+        print(
+            f"Mean proposed insulin:  "
+            f"{stats.mean_proposed_insulin:.3f} mU/min"
+        )
+
         print("============================================")
         print()
