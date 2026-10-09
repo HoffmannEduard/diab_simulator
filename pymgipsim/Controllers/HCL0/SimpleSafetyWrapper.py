@@ -148,6 +148,14 @@ class SimpleSafetyWrapper:
         if self.correction_factor is not None:
             self.correction_factor = float(self.correction_factor)
 
+        # Maximal zulässige Dosis (aus VanillaMPC übernommen)
+        self.max_bolus_U = 0.5
+        self.interval_minutes = 5.0
+        self.max_insulin_rate_mU_min = (
+            self.basal_rate_U_hr * 1000.0 / 60.0
+            + self.max_bolus_U * 1000.0 / self.interval_minutes
+        )
+
         # Hovorka-Kompartimente im basalen Gleichgewicht.
         self.S1 = self.basal_rate_U_min * self.tmaxI
         self.S2 = self.basal_rate_U_min * self.tmaxI
@@ -164,6 +172,7 @@ class SimpleSafetyWrapper:
             bg_target=self.target_bg_mg_dl,
             bg_low_threshold=70.0,
             bg_high_threshold=180.0,
+            max_insulin_rate_mU_min=self.max_insulin_rate_mU_min,
         )
 
         self.stats = WrapperStats()

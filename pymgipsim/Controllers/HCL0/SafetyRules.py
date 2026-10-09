@@ -19,6 +19,9 @@ class BaselineSafetyRules:
     Noch keine aktive Mitigation.
     """
 
+    # Numerische Toleranz
+    INSULIN_EPS = 1e-4 # mU/min
+
     # Physiologische Zustände
     STATE_NORMAL = "NORMAL"
     STATE_HYPO_WARNING = "HYPO_WARNING"
@@ -36,10 +39,12 @@ class BaselineSafetyRules:
         bg_target=110.0,
         bg_low_threshold=70.0,
         bg_high_threshold=180.0,
+        max_insulin_rate_mU_min=None
     ):
         self.bg_target = float(bg_target)
         self.bg_low_threshold = float(bg_low_threshold)
         self.bg_high_threshold = float(bg_high_threshold)
+        self.max_insulin_rate_mU_min=max_insulin_rate_mU_min
 
         if not (
             self.bg_low_threshold
@@ -99,15 +104,27 @@ class BaselineSafetyRules:
         dass die aktuelle Controlleraktion unsafe ist.
         """
 
+        proposed_insulin = state.proposed_insulin
         proposed_excess = state.proposed_excess
 
-        if safety_state in (
-            self.STATE_HYPO_WARNING,
-            self.STATE_HYPO_CRITICAL,
+        # 1. Zustandsunabhängige/technische Obergrenze
+        if (
+            self.max_insulin_rate_mU_min is not None
+            and proposed_insulin > self.max_insulin_rate_mU_min
         ):
+            return self.ACTION_UNSAFE_OVERDELIVERY
+
+        # 2. Hypo-Critical: positive Insulingabe
+        if safety_state == self.STATE_HYPO_CRITICAL:
+            if proposed_insulin > self.INSULIN_EPS:
+                return self.ACTION_UNSAFE_OVERDELIVERY
+
+        # 3. Hypo-Warning: Insulin über Basal
+        if safety_state == self.STATE_HYPO_WARNING:
             if proposed_excess > 0.0:
                 return self.ACTION_UNSAFE_OVERDELIVERY
 
+        # 3. Hyper Warning/Critical: Insulin unter Basal
         if safety_state in (
             self.STATE_HYPER_WARNING,
             self.STATE_HYPER_CRITICAL,
