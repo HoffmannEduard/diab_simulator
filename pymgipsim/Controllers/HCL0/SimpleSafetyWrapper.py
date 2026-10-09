@@ -1,8 +1,8 @@
 from dataclasses import dataclass, field
-
 import numpy as np
-
+from pymgipsim.VirtualPatient.Models import T1DM
 from .SafetyRules import BaselineSafetyRules
+
 
 
 @dataclass
@@ -12,7 +12,7 @@ class WrapperStats:
     calls: int = 0
 
     normal_state_count: int = 0
-    hazard_state_count: int = 0
+    risk_state_count: int = 0
 
     safe_action_count: int = 0
     unsafe_action_count: int = 0
@@ -20,7 +20,7 @@ class WrapperStats:
     bg_sum: float = 0.0
     proposed_insulin_sum: float = 0.0
 
-    hazard_counts: dict[str, int] = field(default_factory=dict)
+    risk_counts: dict[str, int] = field(default_factory=dict)
     action_counts: dict[str, int] = field(default_factory=dict)
 
     @property
@@ -32,12 +32,13 @@ class WrapperStats:
         return self.proposed_insulin_sum / self.calls if self.calls else 0.0
 
     @property
-    def hazard_rate(self):
-        return self.hazard_state_count / self.calls if self.calls else 0.0
+    def risk_state_rate(self):
+        return self.risk_state_count / self.calls if self.calls else 0.0
 
     @property
     def unsafe_action_rate(self):
         return self.unsafe_action_count / self.calls if self.calls else 0.0
+
 
 
 @dataclass
@@ -72,6 +73,39 @@ class SimpleSafetyWrapper:
 
     Die Mitigation ist vorbereitet, aber noch nicht aktiv.
     """
+   
+    @classmethod
+    def from_scenario(
+        cls,
+        scenario_instance,
+        patient_idx,
+        target_bg_mg_dl=110.0,
+        intervention_enabled=False,
+    ):
+        """
+        Erstellt den Wrapper aus den Patienten- und
+        Modellparametern der Simulationsumgebung.
+
+        Keine Abhängigkeit von internen MPC-Datenobjekten.
+        """
+
+        demographic = scenario_instance.patient.demographic_info
+
+        model_parameters = T1DM.ExtHovorka.Parameters(
+            np.asarray(scenario_instance.patient.model.parameters)
+        )
+
+        return cls(
+            patient_idx=patient_idx,
+            tmaxI=float(model_parameters.tmaxI[patient_idx]),
+            basal_rate_U_hr=float(demographic.basal[patient_idx]),
+            correction_factor=float(
+                demographic.correction_bolus[patient_idx]
+            ),
+            target_bg_mg_dl=target_bg_mg_dl,
+            intervention_enabled=intervention_enabled,
+        )
+
 
     def __init__(
         self,
@@ -120,6 +154,11 @@ class SimpleSafetyWrapper:
         self.iob_basal = self.S1 + self.S2
 
         self.previous_iob = None
+
+        # Eigene CGM-Historie des Wrappers
+        self.current_bg = None
+        self.previous_bg = None
+        self.current_bg_rate = None
 
         self.safety_rules = BaselineSafetyRules(
             bg_target=self.target_bg_mg_dl,
@@ -253,6 +292,40 @@ class SimpleSafetyWrapper:
 
         return diob_dt
 
+
+    # --------------------------------------------------
+    # CGM-Messwerte
+    # --------------------------------------------------
+
+    def observe(self, bg_mg_dl, interval_minutes=5):
+        """
+        Übernimmt den aktuellen BG-Messwert und berechnet
+        den BG-Trend aus zwei aufeinanderfolgenden Messungen.
+
+        Wird einmal pro Regelungsschritt vor evaluate()
+        aufgerufen.
+        """
+
+        bg = float(bg_mg_dl)
+        dt = float(interval_minutes)
+
+        if not np.isfinite(bg) or bg <= 0:
+            raise ValueError("BG muss positiv und endlich sein.")
+
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError("Messintervall muss positiv und endlich sein.")
+
+        if self.current_bg is None:
+            self.current_bg_rate = None
+        else:
+            self.current_bg_rate = (
+                bg - self.current_bg
+            ) / dt
+
+        self.previous_bg = self.current_bg
+        self.current_bg = bg
+
+
     # ------------------------------------------------------------------
     # Safety Context
     # ------------------------------------------------------------------
@@ -311,22 +384,25 @@ class SimpleSafetyWrapper:
 
     def evaluate(
         self,
-        bg,
         proposed_insulin,
-        bg_rate=None,
         sample=None,
         interval_minutes=5,
     ):
         """
-        Bewertet den Controller-Vorschlag.
+        Bewertet die vorgeschlagene Insulinaktion anhand
+        des zuvor erfassten Safety Contexts.
 
-        Bei UNSAFE wird der erkannte Fall ausgegeben.
-        Die Insulinrate wird aktuell noch nicht verändert.
+        Die Insulinrate wird derzeit noch nicht verändert.
         """
 
+        if self.current_bg is None:
+            raise RuntimeError(
+                "Vor evaluate() muss observe() aufgerufen werden."
+            )
+
         state = self.build_state(
-            bg=bg,
-            bg_rate=bg_rate,
+            bg=self.current_bg,
+            bg_rate=self.current_bg_rate,
             proposed_insulin=proposed_insulin,
             interval_minutes=interval_minutes,
         )
@@ -348,10 +424,10 @@ class SimpleSafetyWrapper:
         if safety_state == BaselineSafetyRules.STATE_NORMAL:
             self.stats.normal_state_count += 1
         else:
-            self.stats.hazard_state_count += 1
+            self.stats.risk_state_count += 1
 
-            self.stats.hazard_counts[safety_state] = (
-                self.stats.hazard_counts.get(safety_state, 0) + 1
+            self.stats.risk_counts[safety_state] = (
+                self.stats.risk_counts.get(safety_state, 0) + 1
             )
 
         # Controller Action
@@ -454,7 +530,7 @@ class SimpleSafetyWrapper:
             if safety_state == BaselineSafetyRules.STATE_NORMAL:
                 count = stats.normal_state_count
             else:
-                count = stats.hazard_counts.get(safety_state, 0)
+                count = stats.risk_counts.get(safety_state, 0)
 
             percentage = (
                 100.0 * count / stats.calls
@@ -466,7 +542,7 @@ class SimpleSafetyWrapper:
                 f"{count:>6} ({percentage:>6.2f} %)"
             )
 
-        risk_count = stats.hazard_state_count
+        risk_count = stats.risk_state_count
         risk_percentage = (
             100.0 * risk_count / stats.calls
             if stats.calls else 0.0

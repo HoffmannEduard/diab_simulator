@@ -47,7 +47,7 @@ class VanillaMPC:
         # =====================================================
         # CUSTOM: Fault Injector
         # =====================================================
-        self.fault_injection_enabled = True
+        self.fault_injection_enabled = False
 
         self.fault_injector = FaultInjector(
             start_sample=1075,
@@ -58,13 +58,11 @@ class VanillaMPC:
         # =====================================================
         # CUSTOM: Simple Safety Wrapper
         # =====================================================
-        self.safety_wrapper = SimpleSafetyWrapper(
+        self.safety_wrapper = SimpleSafetyWrapper.from_scenario(
+            scenario_instance=scenario_instance,
             patient_idx=patient_idx,
-            tmaxI=self.hovorka_params.TmaxI,
-            basal_rate_U_hr=self.demographic_info.get_basal_rate(),
-            correction_factor=self.demographic_info.correction_factor,
-            target_bg_mg_dl=self.ysp_mg_dl,
-            intervention_enabled=False
+            target_bg_mg_dl=110.0,
+            intervention_enabled=False,
         )
 
 
@@ -465,22 +463,20 @@ class VanillaMPC:
         # =====================================================
         # CUSTOM: Safety Wrapper
         # =====================================================
-        cgm_history = self.pw_data_object.get_cgm_pw()
-
-        if self.pw_data_object.push_num >= 2:
-            bg_rate = (cgm_history[-1] - cgm_history[-2]) / self.T
-        else:
-            bg_rate = None
-
-        insulin_rate = self.safety_wrapper.evaluate(
-            bg=G,
-            proposed_insulin=insulin_rate,
-            bg_rate=bg_rate,
-            sample=sample,
-            interval_minutes=self.T
+        # 1. Aktuellen CGM-Wert erfassen
+        self.safety_wrapper.observe(
+            bg_mg_dl=G,
+            interval_minutes=self.T,
         )
 
-        # IOB erst mit der tatsächlich abgegebenen Rate aktualisieren.
+        # 2. Vorgeschlagene Insulinaktion bewerten
+        insulin_rate = self.safety_wrapper.evaluate(
+            proposed_insulin=insulin_rate,
+            sample=sample,
+            interval_minutes=self.T,
+        )
+
+        # 3. IOB erst mit der tatsächlich abgegebenen Rate aktualisieren.
         self.safety_wrapper.record_delivery(
             insulin_rate_mU_min=insulin_rate,
             interval_minutes=self.T
