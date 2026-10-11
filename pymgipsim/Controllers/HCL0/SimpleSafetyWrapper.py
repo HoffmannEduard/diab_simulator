@@ -169,10 +169,9 @@ class SimpleSafetyWrapper:
         self.current_bg_rate = None
 
         self.safety_rules = BaselineSafetyRules(
-            bg_target=self.target_bg_mg_dl,
-            bg_low_threshold=70.0,
-            bg_high_threshold=180.0,
             max_insulin_rate_mU_min=self.max_insulin_rate_mU_min,
+            correction_factor=self.correction_factor,
+            basal_rate_U_hr=self.basal_rate_U_hr,
         )
 
         self.stats = WrapperStats()
@@ -180,6 +179,9 @@ class SimpleSafetyWrapper:
         self.last_state = None
         self.last_safety_state = None
         self.last_action_assessment = None
+
+        #Zähler für überschreiten des dynamischen Limits
+        self.dynamic_limit_exceeded_count = 0
 
     # ------------------------------------------------------------------
     # Hovorka-basierte Insulinkompartimente
@@ -260,24 +262,6 @@ class SimpleSafetyWrapper:
         """
 
         return self.estimate_iob() - self.iob_basal
-
-    def calculate_iob_allowance(self, bg, iob_excess):
-        """
-        Berechnet die maximal zusätzlich zulässige Insulinmenge
-        oberhalb der Basalversorgung.
-
-        Diese Größe wird für die spätere Mitigation vorbereitet,
-        aktuell aber noch nicht angewendet.
-        """
-
-        if self.correction_factor is None:
-            return None
-
-        return max(
-            (bg - self.target_bg_mg_dl) / self.correction_factor
-            - iob_excess,
-            0.0,
-        )
 
     def estimate_diob_dt(
         self,
@@ -416,13 +400,35 @@ class SimpleSafetyWrapper:
             interval_minutes=interval_minutes,
         )
 
-        # Für spätere Mitigation bereits verfügbar.
-        allowable_extra_insulin_U = self.calculate_iob_allowance(
+        dynamic_limit = self.safety_rules.calculate_dynamic_insulin_limit(
             bg=state.bg,
             iob_excess=state.iob_excess,
+            interval_minutes=interval_minutes,
         )
 
+        dynamic_limit_exceeded = (
+            state.proposed_insulin
+            > dynamic_limit + self.safety_rules.INSULIN_EPS
+        )
+        if dynamic_limit_exceeded:
+            self.dynamic_limit_exceeded_count += 1
+
         safety_state, action_assessment = self.assess(state)
+
+        #Ausgabe um überschrittenes Dynamisches Limit zu erkennen (TODO wieder entfernen)
+        if dynamic_limit_exceeded:
+            print(
+                f"[DYNAMIC LIMIT | Patient {self.patient_idx}] "
+                f"sample={sample} | "
+                f"BG={state.bg:.1f} mg/dL | "
+                f"dBG/dt={state.bg_rate if state.bg_rate is not None else float('nan'):.3f} | "
+                f"IOB_excess={state.iob_excess:.3f} U | "
+                f"dIOB/dt={state.diob_dt if state.diob_dt is not None else float('nan'):.4f} U/min | "
+                f"proposed={state.proposed_insulin:.3f} mU/min | "
+                f"limit={dynamic_limit:.3f} mU/min | "
+                f"excess={state.proposed_insulin - dynamic_limit:.3f} mU/min | "
+                f"state={safety_state}"
+            )
 
         # Statistik
         self.stats.calls += 1
@@ -465,18 +471,11 @@ class SimpleSafetyWrapper:
 
         # Unsichere Controlleraktion ausgeben
         if action_assessment != BaselineSafetyRules.ACTION_SAFE:
-            allowance_text = (
-                "n/a"
-                if allowable_extra_insulin_U is None
-                else f"{allowable_extra_insulin_U:.3f} U"
-            )
-
             print(
                 f"[UNSAFE ACTION | {action_assessment} | "
                 f"Patient {self.patient_idx}] "
                 f"proposed={state.proposed_insulin:.3f} mU/min | "
-                f"proposed_excess={state.proposed_excess:.3f} mU/min | "
-                f"IOB_allowance={allowance_text}"
+                f"proposed_excess={state.proposed_excess:.3f} mU/min"
             )
 
         # Regelmäßige Zustandsausgabe für Debugging
@@ -588,6 +587,16 @@ class SimpleSafetyWrapper:
                 f"{count:>6} ({percentage:>6.2f} %)"
             )
 
+        print()
+        print("--- Experimental Dynamic Limit ---")
+        print(
+            f"Safety BG reference:     "
+            f"{self.safety_rules.safety_bg_reference:.1f} mg/dL"
+        )
+        print(
+            f"Dynamic exceedances:     "
+            f"{self.dynamic_limit_exceeded_count}"
+        )
         print()
         print("--- Averages ---")
         print(f"Mean BG:                {stats.mean_bg:.2f} mg/dL")
