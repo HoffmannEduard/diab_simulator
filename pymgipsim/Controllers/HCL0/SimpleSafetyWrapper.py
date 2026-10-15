@@ -13,6 +13,8 @@ class WrapperStats:
 
     normal_state_count: int = 0
     risk_state_count: int = 0
+    unknown_state_count: int = 0
+    unclassified_state_count: int = 0
 
     safe_action_count: int = 0
     unsafe_action_count: int = 0
@@ -179,9 +181,6 @@ class SimpleSafetyWrapper:
         self.last_state = None
         self.last_safety_state = None
         self.last_action_assessment = None
-
-        #Zähler für überschreiten des dynamischen Limits
-        self.dynamic_limit_exceeded_count = 0
 
     # ------------------------------------------------------------------
     # Hovorka-basierte Insulinkompartimente
@@ -400,35 +399,7 @@ class SimpleSafetyWrapper:
             interval_minutes=interval_minutes,
         )
 
-        dynamic_limit = self.safety_rules.calculate_dynamic_insulin_limit(
-            bg=state.bg,
-            iob_excess=state.iob_excess,
-            interval_minutes=interval_minutes,
-        )
-
-        dynamic_limit_exceeded = (
-            state.proposed_insulin
-            > dynamic_limit + self.safety_rules.INSULIN_EPS
-        )
-        if dynamic_limit_exceeded:
-            self.dynamic_limit_exceeded_count += 1
-
         safety_state, action_assessment = self.assess(state)
-
-        #Ausgabe um überschrittenes Dynamisches Limit zu erkennen (TODO wieder entfernen)
-        if dynamic_limit_exceeded:
-            print(
-                f"[DYNAMIC LIMIT | Patient {self.patient_idx}] "
-                f"sample={sample} | "
-                f"BG={state.bg:.1f} mg/dL | "
-                f"dBG/dt={state.bg_rate if state.bg_rate is not None else float('nan'):.3f} | "
-                f"IOB_excess={state.iob_excess:.3f} U | "
-                f"dIOB/dt={state.diob_dt if state.diob_dt is not None else float('nan'):.4f} U/min | "
-                f"proposed={state.proposed_insulin:.3f} mU/min | "
-                f"limit={dynamic_limit:.3f} mU/min | "
-                f"excess={state.proposed_insulin - dynamic_limit:.3f} mU/min | "
-                f"state={safety_state}"
-            )
 
         # Statistik
         self.stats.calls += 1
@@ -438,13 +409,15 @@ class SimpleSafetyWrapper:
         # Safety State
         if safety_state == BaselineSafetyRules.STATE_NORMAL:
             self.stats.normal_state_count += 1
+
+        elif safety_state == BaselineSafetyRules.STATE_UNKNOWN:
+            self.stats.unknown_state_count += 1
+
         else:
             self.stats.risk_state_count += 1
-
             self.stats.risk_counts[safety_state] = (
                 self.stats.risk_counts.get(safety_state, 0) + 1
             )
-
         # Controller Action
         if action_assessment == BaselineSafetyRules.ACTION_SAFE:
             self.stats.safe_action_count += 1
@@ -458,14 +431,23 @@ class SimpleSafetyWrapper:
         
         # Safety State und Action Assessment ausgeben
         if safety_state != BaselineSafetyRules.STATE_NORMAL:
+            bg_rate_text = (
+                "n/a" if state.bg_rate is None
+                else f"{state.bg_rate:.3f}"
+            )
+
+            diob_text = (
+                "n/a" if state.diob_dt is None
+                else f"{state.diob_dt:.4f}"
+            )
+
             print(
                 f"[SAFETY STATE | {safety_state} | "
                 f"{action_assessment} | Patient {self.patient_idx}] "
                 f"BG={state.bg:.1f} mg/dL | "
-                f"dBG/dt="
-                f"{state.bg_rate if state.bg_rate is not None else float('nan'):.3f} "
-                f"mg/dL/min | "
-                f"IOB_excess={state.iob_excess:.3f} U"
+                f"dBG/dt={bg_rate_text} mg/dL/min | "
+                f"IOB_excess={state.iob_excess:.3f} U | "
+                f"dIOB/dt={diob_text} U/min"
             )
 
 
@@ -492,11 +474,19 @@ class SimpleSafetyWrapper:
                 else f"{state.diob_dt:.4f}"
             )
 
+            projected_bg = self.safety_rules.last_features["projected_bg"]
+            projected_bg_text = (
+                "n/a"
+                if projected_bg is None
+                else f"{projected_bg:.1f}"
+            )
+
             print(
                 f"[STATE | Patient {self.patient_idx}] "
                 f"sample={sample} | "
                 f"BG={state.bg:.1f} mg/dL | "
                 f"dBG/dt={bg_rate_text} mg/dL/min | "
+                f"BG_proj_30={projected_bg_text} mg/dL | "
                 f"IOB_excess={state.iob_excess:.3f} U | "
                 f"dIOB/dt={diob_text} U/min | "
                 f"proposed={state.proposed_insulin:.1f} mU/min | "
@@ -528,15 +518,25 @@ class SimpleSafetyWrapper:
 
         states = [
             BaselineSafetyRules.STATE_NORMAL,
+            BaselineSafetyRules.STATE_UNKNOWN,
+            BaselineSafetyRules.STATE_UNCLASSIFIED,
             BaselineSafetyRules.STATE_HYPO_WARNING,
+            BaselineSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
             BaselineSafetyRules.STATE_HYPO_CRITICAL,
+            BaselineSafetyRules.STATE_HYPO_RECOVERING,
             BaselineSafetyRules.STATE_HYPER_WARNING,
             BaselineSafetyRules.STATE_HYPER_CRITICAL,
+            BaselineSafetyRules.STATE_HYPER_RECOVERING,
         ]
 
         for safety_state in states:
             if safety_state == BaselineSafetyRules.STATE_NORMAL:
                 count = stats.normal_state_count
+            elif safety_state == BaselineSafetyRules.STATE_UNKNOWN:
+                count = stats.unknown_state_count
+
+            elif safety_state == BaselineSafetyRules.STATE_UNCLASSIFIED:
+                self.stats.unclassified_state_count += 1
             else:
                 count = stats.risk_counts.get(safety_state, 0)
 
@@ -546,7 +546,7 @@ class SimpleSafetyWrapper:
             )
 
             print(
-                f"{safety_state:<22}"
+                f"{safety_state:<28}"
                 f"{count:>6} ({percentage:>6.2f} %)"
             )
 
@@ -555,22 +555,19 @@ class SimpleSafetyWrapper:
             100.0 * risk_count / stats.calls
             if stats.calls else 0.0
         )
-
+        
         print("--------------------------------------------")
         print(
             f"{'TOTAL RISK STATES':<22}"
             f"{risk_count:>6} ({risk_percentage:>6.2f} %)"
         )
-
         print()
         print("--- Action Assessments ---")
-
         actions = [
             BaselineSafetyRules.ACTION_SAFE,
             BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
             BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
         ]
-
         for action in actions:
             if action == BaselineSafetyRules.ACTION_SAFE:
                 count = stats.safe_action_count
@@ -581,22 +578,10 @@ class SimpleSafetyWrapper:
                 100.0 * count / stats.calls
                 if stats.calls else 0.0
             )
-
             print(
                 f"{action:<22}"
                 f"{count:>6} ({percentage:>6.2f} %)"
             )
-
-        print()
-        print("--- Experimental Dynamic Limit ---")
-        print(
-            f"Safety BG reference:     "
-            f"{self.safety_rules.safety_bg_reference:.1f} mg/dL"
-        )
-        print(
-            f"Dynamic exceedances:     "
-            f"{self.dynamic_limit_exceeded_count}"
-        )
         print()
         print("--- Averages ---")
         print(f"Mean BG:                {stats.mean_bg:.2f} mg/dL")
@@ -604,6 +589,5 @@ class SimpleSafetyWrapper:
             f"Mean proposed insulin:  "
             f"{stats.mean_proposed_insulin:.3f} mU/min"
         )
-
         print("============================================")
         print()

@@ -1,4 +1,7 @@
 
+import numpy as np
+
+
 class BaselineSafetyRules:
     """
     Baseline-Safety-Regeln ohne Meal-/Activity-Kontext.
@@ -23,18 +26,30 @@ class BaselineSafetyRules:
     INSULIN_EPS = 1e-4 # mU/min
     # Mindestbetrag eines relevanten BG-Trends
     BG_RATE_EPS = 0.1  # mg/dL/min
+    # Mindestbetrag eines relevanten IOB-Trends
+    IOB_RATE_EPS = 1e-4  # U/min
 
     # Physiologische Zustände
     STATE_NORMAL = "NORMAL"
+    STATE_UNKNOWN = "UNKNOWN"
+    STATE_UNCLASSIFIED = "UNCLASSIFIED"
+
     STATE_HYPO_WARNING = "HYPO_WARNING"
+    STATE_HYPO_WARNING_ACCUMULATING = "HYPO_WARNING_ACCUMULATING"
     STATE_HYPO_CRITICAL = "HYPO_CRITICAL"
+    STATE_HYPO_RECOVERING = "HYPO_RECOVERING"
+
     STATE_HYPER_WARNING = "HYPER_WARNING"
     STATE_HYPER_CRITICAL = "HYPER_CRITICAL"
+    STATE_HYPER_RECOVERING = "HYPER_RECOVERING"
 
     # Bewertung der vorgeschlagenen Aktion
     ACTION_SAFE = "SAFE_ACTION"
     ACTION_UNSAFE_OVERDELIVERY = "UNSAFE_OVERDELIVERY"
     ACTION_UNSAFE_UNDERDELIVERY = "UNSAFE_UNDERDELIVERY"
+
+    HYPO_PROJECTION_MINUTES = 30.0
+    HYPO_PROJECTION_THRESHOLD = 80.0  # mg/dL, experimentell
 
     def __init__(
         self,
@@ -73,142 +88,195 @@ class BaselineSafetyRules:
             raise ValueError("correction_factor muss positiv sein.")
 
         if self.basal_rate_U_hr is None or self.basal_rate_U_hr < 0:
-            raise ValueError("basal_rate_U_hr muss nichtnegativ sein.")
+            raise ValueError("basal_rate_U_hr muss positiv sein.")
 
-    def calculate_safety_iob_allowance(self, bg, iob_excess):
-        """
-        Experimentelle, IOB-basierte Zusatzinsulingrenze.
+    
+    @staticmethod
+    def _valid(value):
+        if value is None:
+            return False
+        try:
+            return bool(np.isfinite(value))
+        except (TypeError, ValueError):
+            return False
 
-        Ergebnis:
-            Maximal zusätzlich zulässige Insulinmenge
-            über Basal in U.
 
-        Verwendet den Hovorka-basierten Depotüberschuss als IOB-Proxy.
-        """
-
-        glucose_allowance_U = (
-            float(bg) - self.safety_bg_reference
-        ) / self.correction_factor
-
-        positive_iob_excess_U = max(
-            float(iob_excess), 0.0
-        )
-
-        return max(
-            glucose_allowance_U - positive_iob_excess_U,
-            0.0,
-        )
-
-    def calculate_dynamic_insulin_limit(
-        self,
-        bg,
-        iob_excess,
-        interval_minutes=5.0,
-    ):
-        """
-        Berechnet die experimentelle Obergrenze für die Insulinrate in mU/min.
-        """
-
-        dt = float(interval_minutes)
-
-        if dt <= 0:
-            raise ValueError("interval_minutes muss positiv sein.")
-
-        allowance_U = self.calculate_safety_iob_allowance(
-            bg=bg,
-            iob_excess=iob_excess,
-        )
-
-        basal_rate_mU_min = (self.basal_rate_U_hr * 1000.0 / 60.0)
-        dynamic_limit = (basal_rate_mU_min + allowance_U * 1000.0 / dt)
-
-        if self.max_insulin_rate_mU_min is not None:
-            dynamic_limit = min(
-                dynamic_limit,
-                self.max_insulin_rate_mU_min,
-            )
-
-        return dynamic_limit
-
-    def assess_state(self, state):
-        """
-        Bewertet ausschließlich den physiologischen Zustand.
-        """
+    def classify_features(self, state):
+        """Klassifiziert die vier Zustandsdimensionen unabhängig."""
 
         bg = state.bg
         bg_rate = state.bg_rate
         iob_excess = state.iob_excess
+        iob_rate = state.diob_dt
 
-        # Critical hat Vorrang vor Warning.
-        # Trend und IOB werden hierfür nicht benötigt.
-        if bg < self.bg_low_threshold:
-            return self.STATE_HYPO_CRITICAL
+        # 1. BG-Bereich
+        if not self._valid(bg):
+            bg_level = "UNKNOWN"
+        elif bg < self.bg_low_threshold:
+            bg_level = "LOW"
+        elif bg < self.bg_target:
+            bg_level = "BELOW_TARGET"
+        elif bg == self.bg_target:
+            bg_level = "TARGET"
+        elif bg <= self.bg_high_threshold:
+            bg_level = "ABOVE_TARGET"
+        else:
+            bg_level = "HIGH"
 
-        if bg > self.bg_high_threshold:
-            return self.STATE_HYPER_CRITICAL
+        # 2. BG-Trend
+        if not self._valid(bg_rate):
+            bg_trend = "UNKNOWN"
+        elif bg_rate < -self.BG_RATE_EPS:
+            bg_trend = "FALLING"
+        elif bg_rate > self.BG_RATE_EPS:
+            bg_trend = "RISING"
+        else:
+            bg_trend = "STABLE"
 
-        # Ohne BG-Trend ist keine Warning-Bewertung möglich.
-        if bg_rate is None:
-            return self.STATE_NORMAL
+        # 3. IOBexcess relativ zum basalen Gleichgewicht
+        if not self._valid(iob_excess):
+            iob_level = "UNKNOWN"
+        elif iob_excess > 0.0:
+            iob_level = "POSITIVE"
+        elif iob_excess < 0.0:
+            iob_level = "NEGATIVE"
+        else:
+            iob_level = "NEUTRAL"
 
-        # Hypo Warning:
-        # BG unter Target, aber noch nicht unter der Safety-Grenze.
-        if (
-            self.bg_low_threshold <= bg < self.bg_target
-            and bg_rate < -self.BG_RATE_EPS
-            and iob_excess > 0.0
-        ):
-            return self.STATE_HYPO_WARNING
+        # 4. IOB-Änderungsrate
+        if not self._valid(iob_rate):
+            iob_trend = "UNKNOWN"
+        elif iob_rate > self.IOB_RATE_EPS:
+            iob_trend = "INCREASING"
+        elif iob_rate < -self.IOB_RATE_EPS:
+            iob_trend = "DECREASING"
+        else:
+            iob_trend = "STABLE"
 
-        # Hyper Warning:
-        # BG über Target, aber noch innerhalb der Safety-Grenze.
-        if (
-            self.bg_target < bg <= self.bg_high_threshold
-            and bg_rate > self.BG_RATE_EPS
-            and iob_excess < 0.0
-        ):
-            return self.STATE_HYPER_WARNING
+        # Lineare BG-Projektion (Lops et al.)
+        if self._valid(bg) and self._valid(bg_rate):
+            projected_bg = (
+                bg + self.HYPO_PROJECTION_MINUTES * bg_rate
+            )
+        else:
+            projected_bg = None
 
+        return {
+            "bg_level": bg_level,
+            "bg_trend": bg_trend,
+            "iob_level": iob_level,
+            "iob_trend": iob_trend,
+            "projected_bg": projected_bg,
+        }
+
+
+    
+    def assess_state(self, state):
+        features = self.classify_features(state)
+
+        # Für Debugging und spätere Auswertung
+        self.last_features = features.copy()
+
+        bg = features["bg_level"]
+        trend = features["bg_trend"]
+        iob = features["iob_level"]
+        iob_trend = features["iob_trend"]
+        projected_bg = features["projected_bg"]
+
+        # BG und BG-Trend sind für die aktuelle
+        # Safety-Klassifikation grundlegend.
+        if bg == "UNKNOWN" or trend == "UNKNOWN":
+            return self.STATE_UNKNOWN
+
+        # 1. Hypoglykämischer Bereich
+        if bg == "LOW":
+            if trend == "FALLING":
+                return self.STATE_HYPO_CRITICAL
+
+            if trend == "RISING":
+                return self.STATE_HYPO_RECOVERING
+
+            return self.STATE_UNCLASSIFIED
+
+        # 2. Hyperglykämischer Bereich
+        if bg == "HIGH":
+            if trend == "RISING":
+                return self.STATE_HYPER_CRITICAL
+
+            if trend == "FALLING":
+                return self.STATE_HYPER_RECOVERING
+
+            return self.STATE_UNCLASSIFIED
+
+        
+        # 3. Hypo-Warning mit linearer BG-Projektion
+        if bg == "BELOW_TARGET" and trend == "FALLING":
+
+            if iob == "UNKNOWN":
+                return self.STATE_UNKNOWN
+
+            if (
+                iob == "POSITIVE"
+                and projected_bg is not None
+                and projected_bg < self.HYPO_PROJECTION_THRESHOLD
+            ):
+                if iob_trend == "INCREASING":
+                    return self.STATE_HYPO_WARNING_ACCUMULATING
+
+                return self.STATE_HYPO_WARNING
+
+
+        # 4. Hyper-Warning
+        if bg == "ABOVE_TARGET" and trend == "RISING":
+
+            if iob == "UNKNOWN":
+                return self.STATE_UNKNOWN
+
+            if iob in ("NEGATIVE", "NEUTRAL"):
+                return self.STATE_HYPER_WARNING
+
+        # Keine der definierten Risikoregeln erfüllt
         return self.STATE_NORMAL
+
 
     
     def assess_action(self, state, safety_state):
         """
-        Bewertet die vorgeschlagene Controlleraktion
-        im aktuellen physiologischen Safety State.
+        Bewertet die vorgeschlagene Insulinrate in mU/min.
+
+        Prüft ausschließlich die aktuelle Controlleraktion.
+        Keine Mitigation und kein dynamisches BG-/CF-Limit.
         """
 
-        proposed_insulin = state.proposed_insulin
+        proposed = state.proposed_insulin
         proposed_excess = state.proposed_excess
-        eps = self.INSULIN_EPS
 
-        # 1. Technische Obergrenze
-        if (
-            self.max_insulin_rate_mU_min is not None
-            and proposed_insulin >
-                self.max_insulin_rate_mU_min + eps
-        ):
+        # 1. Ungültige oder technisch unzulässige Aktion
+        if not self._valid(proposed):
             return self.ACTION_UNSAFE_OVERDELIVERY
 
-        # 2. Hypo-Critical
+        if proposed < -self.INSULIN_EPS:
+            return self.ACTION_UNSAFE_OVERDELIVERY
+
+        if proposed > self.max_insulin_rate_mU_min + self.INSULIN_EPS:
+            return self.ACTION_UNSAFE_OVERDELIVERY
+
+        # 2. Bestehende, sich verschlechternde Hypoglykämie
         if safety_state == self.STATE_HYPO_CRITICAL:
-            if proposed_insulin > eps:
+            if proposed > self.INSULIN_EPS:
                 return self.ACTION_UNSAFE_OVERDELIVERY
 
-        # 3. Hypo-Warning
-        if safety_state == self.STATE_HYPO_WARNING:
-            if proposed_excess > eps:
-                return self.ACTION_UNSAFE_OVERDELIVERY
-
-        # 4. Hyper-Warning / Hyper-Critical
+        # 3. Hypo-Warning mit oder ohne Akkumulation
         if safety_state in (
-            self.STATE_HYPER_WARNING,
-            self.STATE_HYPER_CRITICAL,
+            self.STATE_HYPO_WARNING,
+            self.STATE_HYPO_WARNING_ACCUMULATING,
         ):
-            if proposed_excess < -eps:
-                return self.ACTION_UNSAFE_UNDERDELIVERY
+            if proposed_excess > self.INSULIN_EPS:
+                return self.ACTION_UNSAFE_OVERDELIVERY
 
+        # Hyper-Underdelivery-Regeln werden später definiert.
         return self.ACTION_SAFE
+
 
 
     def assess(self, state):
