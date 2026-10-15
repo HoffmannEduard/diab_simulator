@@ -190,8 +190,6 @@ class BaselineSafetyRules:
 
         # 1. Hypoglykämischer Bereich
         if bg == "LOW":
-            if trend == "FALLING":
-                return self.STATE_HYPO_CRITICAL
 
             if trend == "RISING":
                 return self.STATE_HYPO_RECOVERING

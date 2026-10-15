@@ -2,6 +2,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from pymgipsim.VirtualPatient.Models import T1DM
 from .SafetyRules import BaselineSafetyRules
+import csv
+from pathlib import Path
 
 
 
@@ -119,6 +121,8 @@ class SimpleSafetyWrapper:
         target_bg_mg_dl=None,
         intervention_enabled=False,
     ):
+        # CSV-Logging
+        self.csv_rows = []
         self.patient_idx = int(patient_idx)
         self.print_every = max(1, int(print_every))
 
@@ -241,6 +245,39 @@ class SimpleSafetyWrapper:
             insulin_rate_mU_min=insulin_rate_mU_min,
             interval_minutes=interval_minutes,
         )
+
+        if self.csv_rows:
+            self.csv_rows[-1]["delivered_insulin_mU_min"] = float(
+                insulin_rate_mU_min
+            )
+
+
+    def export_csv(self, filepath):
+        """Exportiert alle Safety-Bewertungen als CSV."""
+
+        if not self.csv_rows:
+            print("Keine Safety-Daten zum Exportieren vorhanden.")
+            return
+
+        filepath = Path(filepath)
+        filepath.parent.mkdir(parents=True, exist_ok=True)
+
+        fieldnames = list(self.csv_rows[0].keys())
+
+        with filepath.open(
+            mode="w",
+            newline="",
+            encoding="utf-8"
+        ) as file:
+            writer = csv.DictWriter(
+                file,
+                fieldnames=fieldnames
+            )
+
+            writer.writeheader()
+            writer.writerows(self.csv_rows)
+
+        print(f"Safety-CSV gespeichert: {filepath}")
 
     # ------------------------------------------------------------------
     # IOB
@@ -400,6 +437,41 @@ class SimpleSafetyWrapper:
         )
 
         safety_state, action_assessment = self.assess(state)
+
+        # CSV Datei
+        features = self.safety_rules.last_features
+
+        self.csv_rows.append({
+            "sample": sample,
+            "patient_idx": self.patient_idx,
+
+            # Glukose
+            "bg_mg_dl": state.bg,
+            "bg_rate_mg_dl_min": state.bg_rate,
+            "bg_projected_30_mg_dl": features.get("projected_bg"),
+
+            # Insulindepot
+            "iob_U": state.iob,
+            "iob_excess_U": state.iob_excess,
+            "diob_dt_U_min": state.diob_dt,
+
+            # Controlleraktion
+            "proposed_insulin_mU_min": state.proposed_insulin,
+            "proposed_excess_mU_min": state.proposed_excess,
+
+            # Tatsächlich abgegebene Insulinrate:
+            # wird später durch record_delivery() ergänzt.
+            "delivered_insulin_mU_min": None,
+
+            # Klassifikationen
+            "bg_level": features["bg_level"],
+            "bg_trend": features["bg_trend"],
+            "iob_level": features["iob_level"],
+            "iob_trend": features["iob_trend"],
+            "safety_state": safety_state,
+            "action_assessment": action_assessment,
+        })
+
 
         # Statistik
         self.stats.calls += 1
@@ -591,3 +663,6 @@ class SimpleSafetyWrapper:
         )
         print("============================================")
         print()
+        self.export_csv(
+            f"results/safety_patient_{self.patient_idx}.csv"
+        )
