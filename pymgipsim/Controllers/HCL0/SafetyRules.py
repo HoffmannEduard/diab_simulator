@@ -185,26 +185,22 @@ class BaselineSafetyRules:
 
         # BG und BG-Trend sind für die aktuelle
         # Safety-Klassifikation grundlegend.
-        if bg == "UNKNOWN" or trend == "UNKNOWN":
+        if bg == "UNKNOWN":
             return self.STATE_UNKNOWN
 
         # 1. Hypoglykämischer Bereich
         if bg == "LOW":
-
             if trend == "RISING":
                 return self.STATE_HYPO_RECOVERING
 
-            return self.STATE_UNCLASSIFIED
+            return self.STATE_HYPO_CRITICAL
 
         # 2. Hyperglykämischer Bereich
         if bg == "HIGH":
-            if trend == "RISING":
-                return self.STATE_HYPER_CRITICAL
-
             if trend == "FALLING":
                 return self.STATE_HYPER_RECOVERING
 
-            return self.STATE_UNCLASSIFIED
+            return self.STATE_HYPER_CRITICAL
 
         
         # 3. Hypo-Warning mit linearer BG-Projektion
@@ -257,6 +253,19 @@ class BaselineSafetyRules:
             return self.ACTION_UNSAFE_OVERDELIVERY
 
         if proposed > self.max_insulin_rate_mU_min + self.INSULIN_EPS:
+            return self.ACTION_UNSAFE_OVERDELIVERY
+        
+        # Direkte projektionsbasierte Action-Prüfung
+        # Unabhängig vom zuvor klassifizierten Safety State
+        projected_bg = self.last_features["projected_bg"]
+        if (
+            self._valid(state.bg)
+            and self._valid(projected_bg)
+            and self._valid(proposed_excess)
+            and 70.0 <= state.bg < self.bg_target
+            and projected_bg < self.HYPO_PROJECTION_THRESHOLD
+            and proposed_excess > self.INSULIN_EPS
+        ):
             return self.ACTION_UNSAFE_OVERDELIVERY
 
         # 2. Bestehende, sich verschlechternde Hypoglykämie
