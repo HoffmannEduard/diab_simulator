@@ -49,7 +49,7 @@ class BaselineSafetyRules:
     ACTION_UNSAFE_UNDERDELIVERY = "UNSAFE_UNDERDELIVERY"
 
     HYPO_PROJECTION_MINUTES = 30.0
-    HYPO_PROJECTION_THRESHOLD = 80.0  # mg/dL, experimentell
+    HYPO_PROJECTION_THRESHOLD = 90.0  # mg/dL, experimentell
 
     def __init__(
         self,
@@ -203,18 +203,17 @@ class BaselineSafetyRules:
             return self.STATE_HYPER_CRITICAL
 
         
-        # 3. Hypo-Warning mit linearer BG-Projektion
-        if bg == "BELOW_TARGET" and trend == "FALLING":
-
-            if iob == "UNKNOWN":
-                return self.STATE_UNKNOWN
+        # 3. Hypo-Warning auf Basis der BG-Projektion
+        if bg == "BELOW_TARGET":
 
             if (
-                iob == "POSITIVE"
-                and projected_bg is not None
+                projected_bg is not None
                 and projected_bg < self.HYPO_PROJECTION_THRESHOLD
             ):
-                if iob_trend == "INCREASING":
+                if (
+                    iob == "POSITIVE"
+                    and iob_trend == "INCREASING"
+                ):
                     return self.STATE_HYPO_WARNING_ACCUMULATING
 
                 return self.STATE_HYPO_WARNING
@@ -245,6 +244,9 @@ class BaselineSafetyRules:
         proposed = state.proposed_insulin
         proposed_excess = state.proposed_excess
 
+        bg_rate = state.bg_rate
+        iob_excess = state.iob_excess
+
         # 1. Ungültige oder technisch unzulässige Aktion
         if not self._valid(proposed):
             return self.ACTION_UNSAFE_OVERDELIVERY
@@ -252,36 +254,43 @@ class BaselineSafetyRules:
         if proposed < -self.INSULIN_EPS:
             return self.ACTION_UNSAFE_OVERDELIVERY
 
-        if proposed > self.max_insulin_rate_mU_min + self.INSULIN_EPS:
-            return self.ACTION_UNSAFE_OVERDELIVERY
-        
-        # Direkte projektionsbasierte Action-Prüfung
-        # Unabhängig vom zuvor klassifizierten Safety State
-        projected_bg = self.last_features["projected_bg"]
         if (
-            self._valid(state.bg)
-            and self._valid(projected_bg)
-            and self._valid(proposed_excess)
-            and 70.0 <= state.bg < self.bg_target
-            and projected_bg < self.HYPO_PROJECTION_THRESHOLD
-            and proposed_excess > self.INSULIN_EPS
+            self.max_insulin_rate_mU_min is not None
+            and proposed > self.max_insulin_rate_mU_min + self.INSULIN_EPS
         ):
             return self.ACTION_UNSAFE_OVERDELIVERY
 
-        # 2. Bestehende, sich verschlechternde Hypoglykämie
-        if safety_state == self.STATE_HYPO_CRITICAL:
+        # 2. Akuter hypoglykämischer Bereich
+        if safety_state in (
+            self.STATE_HYPO_CRITICAL,
+            self.STATE_HYPO_RECOVERING,
+        ):
             if proposed > self.INSULIN_EPS:
                 return self.ACTION_UNSAFE_OVERDELIVERY
 
-        # 3. Hypo-Warning mit oder ohne Akkumulation
+        # 3. Projiziertes Hypo-Risiko
         if safety_state in (
             self.STATE_HYPO_WARNING,
             self.STATE_HYPO_WARNING_ACCUMULATING,
         ):
-            if proposed_excess > self.INSULIN_EPS:
+            if (
+                self._valid(proposed_excess)
+                and proposed_excess > self.INSULIN_EPS
+            ):
                 return self.ACTION_UNSAFE_OVERDELIVERY
 
-        # Hyper-Underdelivery-Regeln werden später definiert.
+        # 4. Steigende Hyperglykämie bei möglicher Unterdosierung
+        if safety_state == self.STATE_HYPER_CRITICAL:
+            if (
+                self._valid(bg_rate)
+                and self._valid(proposed_excess)
+                and self._valid(iob_excess)
+                and bg_rate > self.BG_RATE_EPS
+                and proposed_excess < -self.INSULIN_EPS
+                and iob_excess <= 0.0
+            ):
+                return self.ACTION_UNSAFE_UNDERDELIVERY
+
         return self.ACTION_SAFE
 
 
