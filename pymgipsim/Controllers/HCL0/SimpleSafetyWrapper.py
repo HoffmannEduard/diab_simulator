@@ -411,6 +411,28 @@ class SimpleSafetyWrapper:
 
         return safety_state, action_assessment
 
+    def mitigate(self, state, safety_state, action_assessment):
+        proposed = state.proposed_insulin
+
+        if action_assessment == BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY:
+
+            if safety_state in (
+                BaselineSafetyRules.STATE_HYPO_CRITICAL,
+                BaselineSafetyRules.STATE_HYPO_RECOVERING,
+            ):
+                return 0.0
+
+            if safety_state in (
+                BaselineSafetyRules.STATE_HYPO_WARNING,
+                BaselineSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
+            ):
+                basal_mU_min = self.basal_rate_U_hr * 1000.0 / 60.0
+                return min(proposed, basal_mU_min)
+
+        # Für andere UNSAFE-Fälle vorerst keine Mitigation
+        return proposed
+
+
     def evaluate(
         self,
         proposed_insulin,
@@ -580,19 +602,22 @@ class SimpleSafetyWrapper:
                 f"action={action_assessment}"
             )
 
-        # Noch keine aktive Mitigation.
-        # Standardmäßig MPC-Vorschlag unverändert übernehmen.
+        # Standardmäßig MPC-Vorschlag unverändert übernehmen
         delivered_insulin = state.proposed_insulin
 
-        # Experimentelle Mitigation ausschließlich bei HYPO_CRITICAL.
+        # Mitigation nur bei erkannter unsicherer Aktion
         if (
             self.intervention_enabled
-            and safety_state in (
-                BaselineSafetyRules.STATE_HYPO_CRITICAL,
-                BaselineSafetyRules.STATE_HYPO_RECOVERING,
+            and action_assessment in (
+                BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
+                BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY
             )
         ):
-            delivered_insulin = 0.0
+            delivered_insulin = self.mitigate(
+                state=state,
+                safety_state=safety_state,
+                action_assessment=action_assessment,
+            )
 
         return delivered_insulin
 
