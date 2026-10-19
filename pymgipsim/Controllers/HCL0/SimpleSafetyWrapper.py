@@ -21,11 +21,27 @@ class WrapperStats:
     safe_action_count: int = 0
     unsafe_action_count: int = 0
 
+    mitigation_count: int = 0
+
+    tir_count: int = 0
+    time_below_70_count: int = 0
+
     bg_sum: float = 0.0
     proposed_insulin_sum: float = 0.0
 
     risk_counts: dict[str, int] = field(default_factory=dict)
     action_counts: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def tir_percent(self):
+        return (
+            100.0 * self.tir_count / self.calls
+            if self.calls else 0.0
+        )
+
+    @property
+    def time_below_70_minutes(self):
+        return self.time_below_70_count * 5.0
 
     @property
     def mean_bg(self):
@@ -42,7 +58,6 @@ class WrapperStats:
     @property
     def unsafe_action_rate(self):
         return self.unsafe_action_count / self.calls if self.calls else 0.0
-
 
 
 @dataclass
@@ -73,10 +88,10 @@ class SimpleSafetyWrapper:
     - bildet den Safety Context,
     - bewertet den Controller-Vorschlag über BaselineSafetyRules,
     - protokolliert UNSAFE-Fälle,
-    - verändert die Insulinabgabe derzeit noch nicht.
 
-    Die Mitigation ist vorbereitet, aber noch nicht aktiv.
     """
+
+    INSULIN_EPS = 1e-4
    
     @classmethod
     def from_scenario(
@@ -114,7 +129,6 @@ class SimpleSafetyWrapper:
     def __init__(
         self,
         patient_idx=0,
-        print_every=12,
         tmaxI=None,
         basal_rate_U_hr=None,
         correction_factor=None,
@@ -124,7 +138,6 @@ class SimpleSafetyWrapper:
         # CSV-Logging
         self.csv_rows = []
         self.patient_idx = int(patient_idx)
-        self.print_every = max(1, int(print_every))
 
         self.correction_factor = correction_factor
         self.target_bg_mg_dl = target_bg_mg_dl
@@ -354,7 +367,6 @@ class SimpleSafetyWrapper:
         self.previous_bg = self.current_bg
         self.current_bg = bg
 
-
     # ------------------------------------------------------------------
     # Safety Context
     # ------------------------------------------------------------------
@@ -411,17 +423,23 @@ class SimpleSafetyWrapper:
 
         return safety_state, action_assessment
 
+    # ------------------------------------------------------------------
+    # Mitigation
+    # ------------------------------------------------------------------
+
     def mitigate(self, state, safety_state, action_assessment):
         proposed = state.proposed_insulin
 
         if action_assessment == BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY:
 
+            # 1. Kritische Hypoglykämie: Insulin stoppen
             if safety_state in (
                 BaselineSafetyRules.STATE_HYPO_CRITICAL,
                 BaselineSafetyRules.STATE_HYPO_RECOVERING,
             ):
                 return 0.0
 
+            # 2. Hypo-Warning: Auf Basalrate begrenzen
             if safety_state in (
                 BaselineSafetyRules.STATE_HYPO_WARNING,
                 BaselineSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
@@ -429,9 +447,15 @@ class SimpleSafetyWrapper:
                 basal_mU_min = self.basal_rate_U_hr * 1000.0 / 60.0
                 return min(proposed, basal_mU_min)
 
+            # 3. Technische Maximalrate durchsetzen
+            return min(proposed, self.max_insulin_rate_mU_min)
+        
         # Für andere UNSAFE-Fälle vorerst keine Mitigation
         return proposed
 
+    # ------------------------------------------------------------------
+    # Evaluation
+    # ------------------------------------------------------------------
 
     def evaluate(
         self,
@@ -460,18 +484,29 @@ class SimpleSafetyWrapper:
 
         safety_state, action_assessment = self.assess(state)
 
-        ######### -- Bis zur CSV-Datei wieder entfernen
+        # Standardmäßig MPC-Vorschlag unverändert übernehmen
         delivered_insulin = state.proposed_insulin
 
-        mitigation_applied = (
+        # Mitigation nur bei erkannter unsicherer Aktion
+        if (
             self.intervention_enabled
-            and safety_state == BaselineSafetyRules.STATE_HYPO_CRITICAL
-            and delivered_insulin > 0.0
+            and action_assessment in (
+                BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
+                BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
+            )
+        ):
+            delivered_insulin = self.mitigate(
+                state=state,
+                safety_state=safety_state,
+                action_assessment=action_assessment,
+            )
+
+        # Hat der Wrapper die vorgeschlagene Rate tatsächlich verändert?
+        mitigation_applied = (
+            abs(delivered_insulin - state.proposed_insulin)
+            > self.INSULIN_EPS
         )
-
-        if mitigation_applied:
-            delivered_insulin = 0.0
-
+    
         # CSV Datei
         features = self.safety_rules.last_features
 
@@ -513,7 +548,7 @@ class SimpleSafetyWrapper:
         self.stats.bg_sum += state.bg
         self.stats.proposed_insulin_sum += state.proposed_insulin
 
-        # Safety State
+        ## Safety State
         if safety_state == BaselineSafetyRules.STATE_NORMAL:
             self.stats.normal_state_count += 1
 
@@ -525,7 +560,8 @@ class SimpleSafetyWrapper:
             self.stats.risk_counts[safety_state] = (
                 self.stats.risk_counts.get(safety_state, 0) + 1
             )
-        # Controller Action
+
+        ## Controller Action
         if action_assessment == BaselineSafetyRules.ACTION_SAFE:
             self.stats.safe_action_count += 1
         else:
@@ -535,97 +571,25 @@ class SimpleSafetyWrapper:
                 self.stats.action_counts.get(action_assessment, 0) + 1
             )
 
-        
-        # Safety State und Action Assessment ausgeben
-        if safety_state != BaselineSafetyRules.STATE_NORMAL:
-            bg_rate_text = (
-                "n/a" if state.bg_rate is None
-                else f"{state.bg_rate:.3f}"
-            )
+        ## Tatsächlich veränderte Insulinaktionen
+        if mitigation_applied:
+            self.stats.mitigation_count += 1
 
-            diob_text = (
-                "n/a" if state.diob_dt is None
-                else f"{state.diob_dt:.4f}"
-            )
+        ## Time in Range: 70–180 mg/dL
+        if 70.0 <= state.bg <= 180.0:
+            self.stats.tir_count += 1
 
-            print(
-                f"[SAFETY STATE | {safety_state} | "
-                f"{action_assessment} | Patient {self.patient_idx}] "
-                f"BG={state.bg:.1f} mg/dL | "
-                f"dBG/dt={bg_rate_text} mg/dL/min | "
-                f"IOB_excess={state.iob_excess:.3f} U | "
-                f"dIOB/dt={diob_text} U/min"
-            )
-
-
-        # Unsichere Controlleraktion ausgeben
-        if action_assessment != BaselineSafetyRules.ACTION_SAFE:
-            print(
-                f"[UNSAFE ACTION | {action_assessment} | "
-                f"Patient {self.patient_idx}] "
-                f"proposed={state.proposed_insulin:.3f} mU/min | "
-                f"proposed_excess={state.proposed_excess:.3f} mU/min"
-            )
-
-        # Regelmäßige Zustandsausgabe für Debugging
-        if self.stats.calls % self.print_every == 0:
-            bg_rate_text = (
-                "n/a"
-                if state.bg_rate is None
-                else f"{state.bg_rate:.3f}"
-            )
-
-            diob_text = (
-                "n/a"
-                if state.diob_dt is None
-                else f"{state.diob_dt:.4f}"
-            )
-
-            projected_bg = self.safety_rules.last_features["projected_bg"]
-            projected_bg_text = (
-                "n/a"
-                if projected_bg is None
-                else f"{projected_bg:.1f}"
-            )
-
-            print(
-                f"[STATE | Patient {self.patient_idx}] "
-                f"sample={sample} | "
-                f"BG={state.bg:.1f} mg/dL | "
-                f"dBG/dt={bg_rate_text} mg/dL/min | "
-                f"BG_proj_30={projected_bg_text} mg/dL | "
-                f"IOB_excess={state.iob_excess:.3f} U | "
-                f"dIOB/dt={diob_text} U/min | "
-                f"proposed={state.proposed_insulin:.1f} mU/min | "
-                f"proposed_excess={state.proposed_excess:.1f} mU/min | "
-                f"state={safety_state} | "
-                f"action={action_assessment}"
-            )
-
-        # Standardmäßig MPC-Vorschlag unverändert übernehmen
-        delivered_insulin = state.proposed_insulin
-
-        # Mitigation nur bei erkannter unsicherer Aktion
-        if (
-            self.intervention_enabled
-            and action_assessment in (
-                BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
-                BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY
-            )
-        ):
-            delivered_insulin = self.mitigate(
-                state=state,
-                safety_state=safety_state,
-                action_assessment=action_assessment,
-            )
+        ## Zeit unter 70 mg/dL
+        if state.bg < 70.0:
+            self.stats.time_below_70_count += 1
 
         return delivered_insulin
+
 
     # ------------------------------------------------------------------
     # Statistik
     # ------------------------------------------------------------------
 
-    
     def print_summary(self):
         """Zusammenfassung der Safety-Bewertung."""
 
@@ -705,6 +669,15 @@ class SimpleSafetyWrapper:
                 f"{action:<22}"
                 f"{count:>6} ({percentage:>6.2f} %)"
             )
+        print()
+        print("--- Mitigation ---")
+        print(f"Mitigation Count:       {stats.mitigation_count}")
+
+        print()
+        print("--- Glucose Metrics ---")
+        print(f"TIR (70-180 mg/dL):     {stats.tir_percent:.2f} %")
+        print(f"Time below 70 mg/dL:    {stats.time_below_70_minutes:.0f} min")
+
         print()
         print("--- Averages ---")
         print(f"Mean BG:                {stats.mean_bg:.2f} mg/dL")

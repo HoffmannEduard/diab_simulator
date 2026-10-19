@@ -203,21 +203,23 @@ class BaselineSafetyRules:
             return self.STATE_HYPER_CRITICAL
 
         
-        # 3. Hypo-Warning auf Basis der BG-Projektion
+        # 3. Hypo-Warning und Insulinakkumulation
         if bg == "BELOW_TARGET":
 
+            # 3a. Akkumulierendes Insulin bei fallendem BG
+            if (
+                trend == "FALLING"
+                and iob == "POSITIVE"
+                and iob_trend == "INCREASING"
+            ):
+                return self.STATE_HYPO_WARNING_ACCUMULATING
+
+            # 3b. Prädiktive Hypo-Warnung
             if (
                 projected_bg is not None
                 and projected_bg < self.HYPO_PROJECTION_THRESHOLD
             ):
-                if (
-                    iob == "POSITIVE"
-                    and iob_trend == "INCREASING"
-                ):
-                    return self.STATE_HYPO_WARNING_ACCUMULATING
-
                 return self.STATE_HYPO_WARNING
-
 
         # 4. Hyper-Warning
         if bg == "ABOVE_TARGET" and trend == "RISING":
@@ -251,7 +253,10 @@ class BaselineSafetyRules:
         if not self._valid(proposed):
             return self.ACTION_UNSAFE_OVERDELIVERY
 
-        if proposed < -self.INSULIN_EPS:
+        if not self._valid(proposed_excess):
+            return self.ACTION_UNSAFE_OVERDELIVERY
+
+        if proposed < 0.0:
             return self.ACTION_UNSAFE_OVERDELIVERY
 
         if (
