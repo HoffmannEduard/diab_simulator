@@ -438,6 +438,18 @@ class SimpleSafetyWrapper:
 
         safety_state, action_assessment = self.assess(state)
 
+        ######### -- Bis zur CSV-Datei wieder entfernen
+        delivered_insulin = state.proposed_insulin
+
+        mitigation_applied = (
+            self.intervention_enabled
+            and safety_state == BaselineSafetyRules.STATE_HYPO_CRITICAL
+            and delivered_insulin > 0.0
+        )
+
+        if mitigation_applied:
+            delivered_insulin = 0.0
+
         # CSV Datei
         features = self.safety_rules.last_features
 
@@ -458,6 +470,7 @@ class SimpleSafetyWrapper:
             # Controlleraktion
             "proposed_insulin_mU_min": state.proposed_insulin,
             "proposed_excess_mU_min": state.proposed_excess,
+            "mitigation_applied": mitigation_applied,
 
             # Tatsächlich abgegebene Insulinrate:
             # wird später durch record_delivery() ergänzt.
@@ -568,7 +581,20 @@ class SimpleSafetyWrapper:
             )
 
         # Noch keine aktive Mitigation.
-        return state.proposed_insulin
+        # Standardmäßig MPC-Vorschlag unverändert übernehmen.
+        delivered_insulin = state.proposed_insulin
+
+        # Experimentelle Mitigation ausschließlich bei HYPO_CRITICAL.
+        if (
+            self.intervention_enabled
+            and safety_state in (
+                BaselineSafetyRules.STATE_HYPO_CRITICAL,
+                BaselineSafetyRules.STATE_HYPO_RECOVERING,
+            )
+        ):
+            delivered_insulin = 0.0
+
+        return delivered_insulin
 
     # ------------------------------------------------------------------
     # Statistik
@@ -608,7 +634,7 @@ class SimpleSafetyWrapper:
                 count = stats.unknown_state_count
 
             elif safety_state == BaselineSafetyRules.STATE_UNCLASSIFIED:
-                self.stats.unclassified_state_count += 1
+                count = stats.unclassified_state_count
             else:
                 count = stats.risk_counts.get(safety_state, 0)
 

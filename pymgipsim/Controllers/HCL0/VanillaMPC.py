@@ -47,12 +47,13 @@ class VanillaMPC:
         # =====================================================
         # CUSTOM: Fault Injector
         # =====================================================
-        self.fault_injection_enabled = False
+        self.fault_injection_enabled = True
 
         self.fault_injector = FaultInjector(
-            start_sample=1075,
-            end_sample=1265,
-            fault_rate=100.0
+            fault_type="ADDITIVE",
+            start_sample=500,
+            end_sample=630,
+            fault_rate=50.0
         )
 
         # =====================================================
@@ -62,7 +63,7 @@ class VanillaMPC:
             scenario_instance=scenario_instance,
             patient_idx=patient_idx,
             target_bg_mg_dl=110.0,
-            intervention_enabled=False,
+            intervention_enabled=True,
         )
 
 
