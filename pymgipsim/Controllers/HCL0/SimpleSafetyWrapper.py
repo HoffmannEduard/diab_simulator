@@ -430,6 +430,7 @@ class SimpleSafetyWrapper:
     def mitigate(self, state, safety_state, action_assessment):
         proposed = state.proposed_insulin
 
+        # Hypoglykämie-Risiko behandeln
         if action_assessment == BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY:
 
             # 1. Kritische Hypoglykämie: Insulin stoppen
@@ -507,7 +508,40 @@ class SimpleSafetyWrapper:
             > self.INSULIN_EPS
         )
     
-        # CSV Datei
+        # Protokollierung
+        self.record_csv_row(
+            state=state,
+            sample=sample,
+            safety_state=safety_state,
+            action_assessment=action_assessment,
+            mitigation_applied=mitigation_applied,
+        )
+
+        # Statistik
+        self.update_stats(
+            state=state,
+            safety_state=safety_state,
+            action_assessment=action_assessment,
+            mitigation_applied=mitigation_applied,
+        )
+
+        return delivered_insulin
+
+
+    # ------------------------------------------------------------------
+    # Statistik
+    # ------------------------------------------------------------------
+
+    def record_csv_row(
+        self,
+        state,
+        sample,
+        safety_state,
+        action_assessment,
+        mitigation_applied,
+    ):
+        """Protokolliert eine Safety-Bewertung für den CSV-Export."""
+
         features = self.safety_rules.last_features
 
         self.csv_rows.append({
@@ -529,8 +563,7 @@ class SimpleSafetyWrapper:
             "proposed_excess_mU_min": state.proposed_excess,
             "mitigation_applied": mitigation_applied,
 
-            # Tatsächlich abgegebene Insulinrate:
-            # wird später durch record_delivery() ergänzt.
+            # Wird später durch record_delivery() ergänzt
             "delivered_insulin_mU_min": None,
 
             # Klassifikationen
@@ -542,53 +575,55 @@ class SimpleSafetyWrapper:
             "action_assessment": action_assessment,
         })
 
+    def update_stats(
+        self,
+        state,
+        safety_state,
+        action_assessment,
+        mitigation_applied,
+    ):
+        """Aktualisiert die Laufzeitstatistiken des Safety Wrappers."""
 
-        # Statistik
-        self.stats.calls += 1
-        self.stats.bg_sum += state.bg
-        self.stats.proposed_insulin_sum += state.proposed_insulin
+        stats = self.stats
 
-        ## Safety State
+        # Allgemeine Statistik
+        stats.calls += 1
+        stats.bg_sum += state.bg
+        stats.proposed_insulin_sum += state.proposed_insulin
+
+        # Safety State
         if safety_state == BaselineSafetyRules.STATE_NORMAL:
-            self.stats.normal_state_count += 1
+            stats.normal_state_count += 1
 
         elif safety_state == BaselineSafetyRules.STATE_UNKNOWN:
-            self.stats.unknown_state_count += 1
+            stats.unknown_state_count += 1
 
         else:
-            self.stats.risk_state_count += 1
-            self.stats.risk_counts[safety_state] = (
-                self.stats.risk_counts.get(safety_state, 0) + 1
+            stats.risk_state_count += 1
+            stats.risk_counts[safety_state] = (
+                stats.risk_counts.get(safety_state, 0) + 1
             )
 
-        ## Controller Action
+        # Controller Action
         if action_assessment == BaselineSafetyRules.ACTION_SAFE:
-            self.stats.safe_action_count += 1
-        else:
-            self.stats.unsafe_action_count += 1
+            stats.safe_action_count += 1
 
-            self.stats.action_counts[action_assessment] = (
-                self.stats.action_counts.get(action_assessment, 0) + 1
+        else:
+            stats.unsafe_action_count += 1
+            stats.action_counts[action_assessment] = (
+                stats.action_counts.get(action_assessment, 0) + 1
             )
 
-        ## Tatsächlich veränderte Insulinaktionen
+        # Tatsächlich veränderte Insulinaktionen
         if mitigation_applied:
-            self.stats.mitigation_count += 1
+            stats.mitigation_count += 1
 
-        ## Time in Range: 70–180 mg/dL
+        # Glukosemetriken
         if 70.0 <= state.bg <= 180.0:
-            self.stats.tir_count += 1
+            stats.tir_count += 1
 
-        ## Zeit unter 70 mg/dL
         if state.bg < 70.0:
-            self.stats.time_below_70_count += 1
-
-        return delivered_insulin
-
-
-    # ------------------------------------------------------------------
-    # Statistik
-    # ------------------------------------------------------------------
+            stats.time_below_70_count += 1
 
     def print_summary(self):
         """Zusammenfassung der Safety-Bewertung."""
