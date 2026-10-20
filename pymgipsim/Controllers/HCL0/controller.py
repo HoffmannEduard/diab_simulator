@@ -20,4 +20,12 @@ class Controller:
         if sample % self.control_sampling == 0:
             for patient_idx in range(inputs.shape[0]):
                 self.controllers[patient_idx].run(measurements, inputs, states, sample, patient_idx)
+
+            if sample + self.control_sampling >= inputs.shape[-1]:
+                self.print_summaries()
+
         return
+
+    def print_summaries(self):
+        for mpc in self.controllers:
+            mpc.safety_wrapper.print_summary()

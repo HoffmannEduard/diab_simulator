@@ -7,6 +7,12 @@ from pymgipsim.Utilities.Scenario import scenario
 from pymgipsim.InputGeneration.signal import Signal
 from pymgipsim.VirtualPatient.Models import T1DM
 
+# ============================================================
+# CUSTOM: Safety Wrapper / Fault Injector
+# ============================================================
+from pymgipsim.Controllers.HCL0.SimpleSafetyWrapper import SimpleSafetyWrapper
+from pymgipsim.Controllers.HCL0.FaultInjector import FaultInjector
+
 
 class VanillaMPC:
     # Linear MPC, implemented by Mohammad Ahmadasas
@@ -36,6 +42,30 @@ class VanillaMPC:
 
         self.linear_model = Linear_State_Space_Model(T=self.T)
         self.mpc_obj_fcn_params = MPC_Objective_Function_Params(prediction_horizon=self.prediction_horizon, Q_e=1)
+
+
+        # =====================================================
+        # CUSTOM: Fault Injector
+        # =====================================================
+        self.fault_injection_enabled = True
+
+        self.fault_injector = FaultInjector(
+            fault_type="ADDITIVE",
+            start_sample=500,
+            end_sample=700,
+            fault_rate=50.0
+        )
+
+        # =====================================================
+        # CUSTOM: Simple Safety Wrapper
+        # =====================================================
+        self.safety_wrapper = SimpleSafetyWrapper.from_scenario(
+            scenario_instance=scenario_instance,
+            patient_idx=patient_idx,
+            target_bg_mg_dl=110.0,
+            intervention_enabled=True,
+        )
+
 
 
     def mpc_execute(self):
@@ -420,5 +450,38 @@ class VanillaMPC:
         self.pw_data_object.push_bolus(bolus)
         # insulin = MPC_Controller_01.get_insulin_input_mU_min(basal, bolus)
         insulin_rate = UnitConversion.insulin.Uhr_to_mUmin(basal)+UnitConversion.insulin.U_to_mU(bolus)/self.T
+
+        # =====================================================
+        # CUSTOM: Fault Injector
+        # =====================================================
+        if self.fault_injection_enabled:
+            insulin_rate = self.fault_injector.apply(
+                proposed_insulin=insulin_rate,
+                sample=sample,
+                patient_idx=patient_idx
+            )
+
+        # =====================================================
+        # CUSTOM: Safety Wrapper
+        # =====================================================
+        # 1. Aktuellen CGM-Wert erfassen
+        self.safety_wrapper.observe(
+            bg_mg_dl=G,
+            interval_minutes=self.T,
+        )
+
+        # 2. Vorgeschlagene Insulinaktion bewerten
+        insulin_rate = self.safety_wrapper.evaluate(
+            proposed_insulin=insulin_rate,
+            sample=sample,
+            interval_minutes=self.T,
+        )
+
+        # 3. IOB erst mit der tatsächlich abgegebenen Rate aktualisieren.
+        self.safety_wrapper.record_delivery(
+            insulin_rate_mU_min=insulin_rate,
+            interval_minutes=self.T
+        )
+
         inputs[patient_idx,3,sample:sample+self.T] = insulin_rate
         return
