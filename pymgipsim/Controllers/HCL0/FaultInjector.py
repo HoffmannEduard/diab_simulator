@@ -51,11 +51,4 @@ class FaultInjector:
         elif self.fault_type == "SHUTDOWN":
             faulty_insulin = 0.0
 
-        print(
-            f"[FAULT | {self.fault_type} | Patient {patient_idx}] "
-            f"sample={sample} | "
-            f"original={proposed_insulin:.2f} | "
-            f"faulty={faulty_insulin:.2f} mU/min"
-        )
-
         return faulty_insulin

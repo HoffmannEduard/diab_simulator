@@ -25,6 +25,9 @@ class WrapperStats:
 
     tir_count: int = 0
     time_below_70_count: int = 0
+    time_below_54_count: int = 0
+    time_above_180_count: int = 0
+    time_above_250_count: int = 0
 
     bg_sum: float = 0.0
     proposed_insulin_sum: float = 0.0
@@ -42,6 +45,18 @@ class WrapperStats:
     @property
     def time_below_70_minutes(self):
         return self.time_below_70_count * 5.0
+
+    @property
+    def time_below_54_minutes(self):
+        return self.time_below_54_count * 5.0
+
+    @property
+    def time_above_180_minutes(self):
+        return self.time_above_180_count * 5.0
+
+    @property
+    def time_above_250_minutes(self):
+        return self.time_above_250_count * 5.0
 
     @property
     def mean_bg(self):
@@ -188,6 +203,7 @@ class SimpleSafetyWrapper:
         self.current_bg_rate = None
 
         self.safety_rules = BaselineSafetyRules(
+            bg_target=self.target_bg_mg_dl,
             max_insulin_rate_mU_min=self.max_insulin_rate_mU_min,
             correction_factor=self.correction_factor,
             basal_rate_U_hr=self.basal_rate_U_hr,
@@ -430,7 +446,7 @@ class SimpleSafetyWrapper:
     def mitigate(self, state, safety_state, action_assessment):
         proposed = state.proposed_insulin
 
-        # Hypoglykämie-Risiko behandeln
+        # HYPOGLYKÄMIE-Risiko behandeln
         if action_assessment == BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY:
 
             # 1. Kritische Hypoglykämie: Insulin stoppen
@@ -450,9 +466,77 @@ class SimpleSafetyWrapper:
 
             # 3. Technische Maximalrate durchsetzen
             return min(proposed, self.max_insulin_rate_mU_min)
-        
-        # Für andere UNSAFE-Fälle vorerst keine Mitigation
+
+        # HYPERGLYKÄMIE-Risiko behandeln
+        # 1. Hyper-Warning: höchstens auf Basalrate anheben
+        if action_assessment == BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY:
+            if safety_state ==BaselineSafetyRules.STATE_HYPER_WARNING:
+                basal_mU_min = self.basal_rate_U_min * 1000.0
+
+                return min(
+                    max(proposed, basal_mU_min),
+                    self.max_insulin_rate_mU_min,
+                )
+            
+            if safety_state == BaselineSafetyRules.STATE_HYPER_CRITICAL:
+                # 2. Hyper-Critical: Korrekturinsulin + Basalrate
+                return self.calculate_hyper_correction(state)
+
         return proposed
+
+    def calculate_hyper_correction(self, state):
+        """
+        Experimentelle Hyperglykämie-Mitigation.
+
+        Berechnet eine zusätzliche Insulinrate aus dem
+        Korrekturfaktor und einem Hovorka-basierten IOB-Proxy.
+
+        Angelehnt an Deshpande et al., Gleichung (30).
+        """
+
+        proposed = state.proposed_insulin
+        basal_mU_min = self.basal_rate_U_min * 1000.0
+
+        # Fehlende oder ungültige Patientendaten:
+        # keine zusätzliche Korrektur berechnen.
+        if (
+            self.correction_factor is None
+            or not np.isfinite(self.correction_factor)
+            or self.correction_factor <= 0.0
+        ):
+            raise ValueError(
+                "Ein positiver correction_factor ist erforderlich."
+            )
+
+        # Bei nicht steigendem BG keine zusätzliche
+        # Korrektur über die Basalrate hinaus.
+        if state.bg_rate is None or state.bg_rate <= 0.0:
+            return min(
+                max(proposed, basal_mU_min),
+                self.max_insulin_rate_mU_min,
+            )
+
+        # 1. Gemeinsames IOB-begrenztes Korrekturbudget [U]
+        remaining_correction_U = (
+            self.safety_rules.calculate_correction_budget(state)
+        )
+
+        # 2. Korrekturbudget in eine Rate umrechnen
+        correction_rate_mU_min = (
+            remaining_correction_U * 1000.0 / self.tmaxI
+        )
+
+        # 3. Basalrate plus zusätzliche Korrekturrate
+        target_rate_mU_min = (
+            basal_mU_min + correction_rate_mU_min
+        )
+
+        # 4. Controlleranforderung nicht unterschreiten
+        # und technische Maximalrate einhalten
+        return min(
+            max(proposed, target_rate_mU_min),
+            self.max_insulin_rate_mU_min,
+        )
 
     # ------------------------------------------------------------------
     # Evaluation
@@ -509,21 +593,10 @@ class SimpleSafetyWrapper:
         )
     
         # Protokollierung
-        self.record_csv_row(
-            state=state,
-            sample=sample,
-            safety_state=safety_state,
-            action_assessment=action_assessment,
-            mitigation_applied=mitigation_applied,
-        )
+        self.record_csv_row(state=state, sample=sample, safety_state=safety_state, action_assessment=action_assessment, mitigation_applied=mitigation_applied,)
 
         # Statistik
-        self.update_stats(
-            state=state,
-            safety_state=safety_state,
-            action_assessment=action_assessment,
-            mitigation_applied=mitigation_applied,
-        )
+        self.update_stats(state=state, safety_state=safety_state, action_assessment=action_assessment, mitigation_applied=mitigation_applied,)
 
         return delivered_insulin
 
@@ -625,6 +698,15 @@ class SimpleSafetyWrapper:
         if state.bg < 70.0:
             stats.time_below_70_count += 1
 
+        if state.bg < 54.0:
+            stats.time_below_54_count += 1
+
+        if state.bg > 180.0:
+            stats.time_above_180_count += 1
+
+        if state.bg > 250.0:
+            stats.time_above_250_count += 1
+
     def print_summary(self):
         """Zusammenfassung der Safety-Bewertung."""
 
@@ -706,21 +788,17 @@ class SimpleSafetyWrapper:
             )
         print()
         print("--- Mitigation ---")
-        print(f"Mitigation Count:       {stats.mitigation_count}")
+        print(f"Mitigation Count:           {stats.mitigation_count}")
 
         print()
         print("--- Glucose Metrics ---")
-        print(f"TIR (70-180 mg/dL):     {stats.tir_percent:.2f} %")
-        print(f"Time below 70 mg/dL:    {stats.time_below_70_minutes:.0f} min")
 
-        print()
-        print("--- Averages ---")
-        print(f"Mean BG:                {stats.mean_bg:.2f} mg/dL")
-        print(
-            f"Mean proposed insulin:  "
-            f"{stats.mean_proposed_insulin:.3f} mU/min"
-        )
-        print("============================================")
+        print(f"TIR (70-180 mg/dL):       {stats.tir_percent:.2f} %")
+        print(f"Time below 54 mg/dL:      {stats.time_below_54_minutes:.0f} min")
+        print(f"Time below 70 mg/dL:      {stats.time_below_70_minutes:.0f} min")
+        print(f"Time above 180 mg/dL:     {stats.time_above_180_minutes:.0f} min")
+        print(f"Time above 250 mg/dL:     {stats.time_above_250_minutes:.0f} min")
+        print(f"Mean BG:                  {stats.mean_bg:.2f} mg/dL")
         print()
         self.export_csv(
             f"results/safety_patient_{self.patient_idx}.csv"

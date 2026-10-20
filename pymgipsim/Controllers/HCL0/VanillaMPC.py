@@ -50,10 +50,10 @@ class VanillaMPC:
         self.fault_injection_enabled = True
 
         self.fault_injector = FaultInjector(
-            fault_type="SHUTDOWN",
-            start_sample=700,
-            end_sample=1000,
-            #fault_rate=50.0
+            fault_type="ADDITIVE",
+            start_sample=500,
+            end_sample=700,
+            fault_rate=50.0
         )
 
         # =====================================================

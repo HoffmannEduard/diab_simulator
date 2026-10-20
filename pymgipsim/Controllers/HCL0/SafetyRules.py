@@ -100,7 +100,7 @@ class BaselineSafetyRules:
         except (TypeError, ValueError):
             return False
 
-
+    # ---- DIMENSIONS ----
     def classify_features(self, state):
         """Klassifiziert die vier Zustandsdimensionen unabhängig."""
 
@@ -169,8 +169,7 @@ class BaselineSafetyRules:
             "projected_bg": projected_bg,
         }
 
-
-    
+    # ---- STATE ----
     def assess_state(self, state):
         features = self.classify_features(state)
 
@@ -216,7 +215,8 @@ class BaselineSafetyRules:
 
             # 3b. Prädiktive Hypo-Warnung
             if (
-                projected_bg is not None
+                trend == "FALLING"
+                and projected_bg is not None
                 and projected_bg < self.HYPO_PROJECTION_THRESHOLD
             ):
                 return self.STATE_HYPO_WARNING
@@ -233,8 +233,44 @@ class BaselineSafetyRules:
         # Keine der definierten Risikoregeln erfüllt
         return self.STATE_NORMAL
 
+    # ---- ACTION ----
+    def calculate_correction_budget(self, state):
+        """
+        Experimentelles IOB-begrenztes Korrekturbudget [U].
 
-    
+        Angelehnt an Deshpande et al., Gleichung (30).
+
+        Verwendet den positiven Hovorka-Depotexzess
+        als vereinfachten IOB-Proxy.
+        """
+
+        if not (
+            self._valid(state.bg)
+            and self._valid(state.iob_excess)
+        ):
+            raise ValueError(
+                "BG und IOB-Exzess müssen gültig sein."
+            )
+
+        # 1. Rechnerischer Korrekturbedarf [U]
+        correction_need_U = max(
+            (state.bg - self.bg_target)
+            / self.correction_factor,
+            0.0,
+        )
+
+        # 2. Positiver Depotüberschuss [U]
+        available_iob_U = max(
+            state.iob_excess,
+            0.0,
+        )
+
+        # 3. Verbleibendes Korrekturbudget [U]
+        return max(
+            correction_need_U - available_iob_U,
+            0.0,
+        )
+
     def assess_action(self, state, safety_state):
         """
         Bewertet die vorgeschlagene Insulinrate in mU/min.
@@ -284,22 +320,35 @@ class BaselineSafetyRules:
             ):
                 return self.ACTION_UNSAFE_OVERDELIVERY
 
-        # 4. Steigende Hyperglykämie bei möglicher Unterdosierung
-        if safety_state == self.STATE_HYPER_CRITICAL:
+        # 4. Hyper-Warning: Unterbasal-Anforderung
+        if safety_state == self.STATE_HYPER_WARNING:
             if (
-                self._valid(bg_rate)
+                self._valid(proposed_excess)
+                and proposed_excess < -self.INSULIN_EPS
+            ):
+                return self.ACTION_UNSAFE_UNDERDELIVERY
+        
+        # 5. Steigende Hyperglykämie bei möglicher Unterdosierung
+        if safety_state == self.STATE_HYPER_CRITICAL:
+
+            if (
+                self._valid(state.bg)
+                and self._valid(bg_rate)
                 and self._valid(proposed_excess)
                 and self._valid(iob_excess)
                 and bg_rate > self.BG_RATE_EPS
                 and proposed_excess < -self.INSULIN_EPS
-                and iob_excess <= 0.0
             ):
-                return self.ACTION_UNSAFE_UNDERDELIVERY
+                correction_budget_U = (
+                    self.calculate_correction_budget(state)
+                )
+
+                if correction_budget_U > 0.0:
+                    return self.ACTION_UNSAFE_UNDERDELIVERY
 
         return self.ACTION_SAFE
 
-
-
+    # ---- ASSESS ----
     def assess(self, state):
         """
         Returns:
