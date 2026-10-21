@@ -96,6 +96,8 @@ class WrapperState:
     proposed_excess: float
 
     meal_events: tuple = ()
+    gut_glucose_mmol: float = 0.0
+    glucose_appearance_mmol_min: float = 0.0
 
 
 class SimpleSafetyWrapper:
@@ -159,6 +161,10 @@ class SimpleSafetyWrapper:
             ),
             target_bg_mg_dl=target_bg_mg_dl,
             meal_events=meal_events,
+            AG=float(model_parameters.AG[patient_idx]),
+            tmaxG=float(model_parameters.tmaxG[patient_idx]),
+            tmaxGFast=float(model_parameters.tmaxGFast[patient_idx]),
+            start_time_min=float(scenario_instance.settings.start_time),
             intervention_enabled=intervention_enabled,
         )
 
@@ -171,6 +177,10 @@ class SimpleSafetyWrapper:
         correction_factor=None,
         target_bg_mg_dl=None,
         meal_events=None,
+        AG=None,
+        tmaxG=None,
+        tmaxGFast=None,
+        start_time_min=0.0,
         intervention_enabled=False,
     ):
         # CSV-Logging
@@ -226,7 +236,13 @@ class SimpleSafetyWrapper:
         self.current_bg_rate = None
 
         # Mahlzeitenkontext
-        self.meal_context = MealContext(meal_events)
+        self.meal_context = MealContext(
+            meal_events=meal_events,
+            AG=AG,
+            tmaxG=tmaxG,
+            tmaxGFast=tmaxGFast,
+            start_time_min=start_time_min,
+        )
 
         self.safety_rules = MealSafetyRules(
             bg_target=self.target_bg_mg_dl,
@@ -411,6 +427,7 @@ class SimpleSafetyWrapper:
 
     def observe_meals(self, current_time_min):
         self.meal_context.observe_meals(current_time_min)
+        self.meal_context.update(current_time_min)
     # ------------------------------------------------------------------
     # Safety Context
     # ------------------------------------------------------------------
@@ -439,6 +456,8 @@ class SimpleSafetyWrapper:
             float(proposed_insulin) - basal_rate_mU_min
         )
 
+        absorption = self.meal_context.get_absorption_features()
+
         state = WrapperState(
             bg=float(bg),
             bg_rate=None if bg_rate is None else float(bg_rate),
@@ -448,6 +467,10 @@ class SimpleSafetyWrapper:
             proposed_insulin=float(proposed_insulin),
             proposed_excess=float(proposed_excess),
             meal_events=self.meal_context.get_context(),
+            gut_glucose_mmol=absorption["gut_glucose_mmol"],
+            glucose_appearance_mmol_min=(
+                absorption["glucose_appearance_mmol_min"]
+            ),
         )
 
         self.last_state = state
@@ -677,6 +700,18 @@ class SimpleSafetyWrapper:
                 state.meal_events[-1][2]
                 if state.meal_events else None
             ),
+
+            # Modellierte Kohlenhydratabsorption
+            "gut_glucose_mmol": state.gut_glucose_mmol,
+
+            "glucose_appearance_mmol_min": (
+                state.glucose_appearance_mmol_min
+            ),
+
+            "D1Slow_mmol": self.meal_context.D1Slow,
+            "D2Slow_mmol": self.meal_context.D2Slow,
+            "D1Fast_mmol": self.meal_context.D1Fast,
+            "D2Fast_mmol": self.meal_context.D2Fast,
 
             # Controlleraktion
             "proposed_insulin_mU_min": state.proposed_insulin,

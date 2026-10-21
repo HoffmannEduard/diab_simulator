@@ -1,0 +1,585 @@
+from dataclasses import dataclass
+import numpy as np
+from pymgipsim.VirtualPatient.Models import T1DM
+from .SafetyRules import MealSafetyRules
+from .MealContext import MealContext
+from .WrapperStatistics import WrapperStatistics
+
+
+
+@dataclass
+class WrapperState:
+    """
+    Safety Context vor der aktuellen Insulinabgabe.
+
+    IOB bezeichnet hier die noch nicht absorbierte Insulinmenge
+    in den Hovorka-Kompartimenten S1 und S2.
+    """
+
+    bg: float
+    bg_rate: float | None
+
+    iob: float
+    iob_excess: float
+    diob_dt: float | None
+
+    proposed_insulin: float # zu bewertende Controller-Aktion
+    proposed_excess: float
+
+    meal_events: tuple = ()
+    gut_glucose_mmol: float = 0.0
+    glucose_appearance_mmol_min: float = 0.0
+
+
+class SimpleSafetyWrapper:
+    """
+    Runtime-Safety-Wrapper für einen AID-Controller.
+
+    Der Wrapper:
+    - bildet den Safety Context,
+    - bewertet den Controller-Vorschlag über BaselineSafetyRules,
+    - protokolliert UNSAFE-Fälle,
+
+    """
+
+    INSULIN_EPS = 1e-4
+   
+    @classmethod
+    def from_scenario(
+        cls,
+        scenario_instance,
+        patient_idx,
+        target_bg_mg_dl=110.0,
+        intervention_enabled=False,
+    ):
+        """
+        Erstellt den Wrapper aus den Patienten- und
+        Modellparametern der Simulationsumgebung.
+
+        Keine Abhängigkeit von internen MPC-Datenobjekten.
+        """
+
+        demographic = scenario_instance.patient.demographic_info
+
+        model_parameters = T1DM.ExtHovorka.Parameters(
+            np.asarray(scenario_instance.patient.model.parameters)
+        )
+
+        meal_events = []
+
+        for event_type, source in (
+            ("Meal", scenario_instance.inputs.meal_carb),
+            ("Snack", scenario_instance.inputs.snack_carb),
+        ):
+            times = source.start_time[patient_idx]
+            amounts = source.magnitude[patient_idx]
+            durations = source.duration[patient_idx]
+
+            for time, amount, duration in zip(times, amounts, durations):
+                meal_events.append((
+                    float(time),
+                    float(amount),
+                    event_type,
+                    float(duration)
+                ))
+
+        return cls(
+            patient_idx=patient_idx,
+            tmaxI=float(model_parameters.tmaxI[patient_idx]),
+            basal_rate_U_hr=float(demographic.basal[patient_idx]),
+            correction_factor=float(
+                demographic.correction_bolus[patient_idx]
+            ),
+            target_bg_mg_dl=target_bg_mg_dl,
+            meal_events=meal_events,
+            AG=float(model_parameters.AG[patient_idx]),
+            tmaxG=float(model_parameters.tmaxG[patient_idx]),
+            tmaxGFast=float(model_parameters.tmaxGFast[patient_idx]),
+            start_time_min=float(scenario_instance.settings.start_time),
+            intervention_enabled=intervention_enabled,
+        )
+
+
+    def __init__(
+        self,
+        patient_idx=0,
+        tmaxI=None,
+        basal_rate_U_hr=None,
+        correction_factor=None,
+        target_bg_mg_dl=None,
+        meal_events=None,
+        AG=None,
+        tmaxG=None,
+        tmaxGFast=None,
+        start_time_min=0.0,
+        intervention_enabled=False,
+    ):
+        # CSV-Logging
+        self.patient_idx = int(patient_idx)
+
+        self.correction_factor = correction_factor
+        self.target_bg_mg_dl = target_bg_mg_dl
+        self.intervention_enabled = bool(intervention_enabled)
+
+        if tmaxI is None or float(tmaxI) <= 0:
+            raise ValueError(
+                "tmaxI muss als positiver Wert in Minuten übergeben werden."
+            )
+
+        if basal_rate_U_hr is None or float(basal_rate_U_hr) < 0:
+            raise ValueError(
+                "basal_rate_U_hr muss als nichtnegative Basalrate in U/h "
+                "übergeben werden."
+            )
+
+        if target_bg_mg_dl is None:
+            raise ValueError(
+                "target_bg_mg_dl muss angegeben werden."
+            )
+
+        self.tmaxI = float(tmaxI)
+        self.basal_rate_U_hr = float(basal_rate_U_hr)
+        self.basal_rate_U_min = self.basal_rate_U_hr / 60.0
+        self.target_bg_mg_dl = float(target_bg_mg_dl)
+
+        if self.correction_factor is not None:
+            self.correction_factor = float(self.correction_factor)
+
+        # Maximal zulässige Dosis (aus VanillaMPC übernommen)
+        self.max_bolus_U = 0.5
+        self.interval_minutes = 5.0
+        self.max_insulin_rate_mU_min = (
+            self.basal_rate_U_hr * 1000.0 / 60.0
+            + self.max_bolus_U * 1000.0 / self.interval_minutes
+        )
+
+        # Hovorka-Kompartimente im basalen Gleichgewicht.
+        self.S1 = self.basal_rate_U_min * self.tmaxI
+        self.S2 = self.basal_rate_U_min * self.tmaxI
+        self.iob_basal = self.S1 + self.S2
+
+        self.previous_iob = None
+
+        # Eigene CGM-Historie des Wrappers
+        self.current_bg = None
+        self.previous_bg = None
+        self.current_bg_rate = None
+
+        # Mahlzeitenkontext
+        self.meal_context = MealContext(
+            meal_events=meal_events,
+            AG=AG,
+            tmaxG=tmaxG,
+            tmaxGFast=tmaxGFast,
+            start_time_min=start_time_min,
+        )
+
+        self.safety_rules = MealSafetyRules(
+            bg_target=self.target_bg_mg_dl,
+            max_insulin_rate_mU_min=self.max_insulin_rate_mU_min,
+            correction_factor=self.correction_factor,
+            basal_rate_U_hr=self.basal_rate_U_hr,
+        )
+
+        self.statistics = WrapperStatistics(
+            patient_idx=self.patient_idx,
+            safety_rules=self.safety_rules,
+            meal_context=self.meal_context,
+        )
+        # Kompatibilität mit bestehenden Zugriffen auf Wrapper-Attribute
+        self.stats = self.statistics.stats
+        self.csv_rows = self.statistics.csv_rows
+
+
+        self.last_state = None
+        self.last_safety_state = None
+        self.last_action_assessment = None
+
+    # ------------------------------------------------------------------
+    # Hovorka-basierte Insulinkompartimente
+    # ------------------------------------------------------------------
+
+    def update_insulin_compartments(
+        self,
+        insulin_rate_mU_min,
+        interval_minutes=5,
+    ):
+        """
+        Aktualisiert S1 und S2 anhand der tatsächlich abgegebenen
+        Insulinrate.
+        """
+
+        insulin_rate_mU_min = float(insulin_rate_mU_min)
+        dt = float(interval_minutes)
+
+        if insulin_rate_mU_min < 0:
+            raise ValueError(
+                "Die tatsächlich abgegebene Insulinrate darf nicht negativ sein."
+            )
+
+        if dt <= 0:
+            raise ValueError("interval_minutes muss positiv sein.")
+
+        # mU/min -> U/min
+        u = insulin_rate_mU_min / 1000.0
+        tau = self.tmaxI
+        a = np.exp(-dt / tau)
+
+        old_S1 = self.S1
+        old_S2 = self.S2
+
+        self.S1 = (
+            a * old_S1
+            + u * tau * (1.0 - a)
+        )
+
+        self.S2 = (
+            a * (old_S2 + old_S1 * dt / tau)
+            + u * tau * (1.0 - a * (1.0 + dt / tau))
+        )
+
+    def record_delivery(
+        self,
+        insulin_rate_mU_min,
+        interval_minutes=5,
+    ):
+        """
+        Übernimmt die tatsächlich abgegebene Insulinrate in das
+        interne IOB-Modell.
+
+        Muss nach evaluate() aufgerufen werden.
+        """
+
+        self.update_insulin_compartments(
+            insulin_rate_mU_min=insulin_rate_mU_min,
+            interval_minutes=interval_minutes,
+        )
+
+        if self.csv_rows:
+            self.csv_rows[-1]["delivered_insulin_mU_min"] = float(
+                insulin_rate_mU_min
+            )
+
+
+    def export_csv(self, filepath):
+        return self.statistics.export_csv(filepath)
+
+    # ------------------------------------------------------------------
+    # IOB
+    # ------------------------------------------------------------------
+
+    def estimate_iob(self):
+        """Hovorka-basierter subkutaner IOB-Proxy in U."""
+
+        return self.S1 + self.S2
+
+    def estimate_excess_iob(self):
+        """
+        IOB relativ zum basalen Gleichgewicht.
+
+        > 0: über basal
+        = 0: basales Gleichgewicht
+        < 0: unter basal
+        """
+
+        return self.estimate_iob() - self.iob_basal
+
+    def estimate_diob_dt(
+        self,
+        current_iob,
+        interval_minutes=5,
+    ):
+        """Berechnet dIOB/dt in U/min."""
+
+        current_iob = float(current_iob)
+        dt = float(interval_minutes)
+
+        if dt <= 0:
+            raise ValueError("interval_minutes muss positiv sein.")
+
+        if self.previous_iob is None:
+            diob_dt = None
+        else:
+            diob_dt = (current_iob - self.previous_iob) / dt
+
+        self.previous_iob = current_iob
+
+        return diob_dt
+
+
+    # --------------------------------------------------
+    # Observation (CGM-Messwerte, Meals)
+    # --------------------------------------------------
+
+    def observe(self, bg_mg_dl, interval_minutes=5):
+        """
+        Übernimmt den aktuellen BG-Messwert und berechnet
+        den BG-Trend aus zwei aufeinanderfolgenden Messungen.
+
+        Wird einmal pro Regelungsschritt vor evaluate()
+        aufgerufen.
+        """
+
+        bg = float(bg_mg_dl)
+        dt = float(interval_minutes)
+
+        if not np.isfinite(bg) or bg <= 0:
+            raise ValueError("BG muss positiv und endlich sein.")
+
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError("Messintervall muss positiv und endlich sein.")
+
+        if self.current_bg is None:
+            self.current_bg_rate = None
+        else:
+            self.current_bg_rate = (
+                bg - self.current_bg
+            ) / dt
+
+        self.previous_bg = self.current_bg
+        self.current_bg = bg
+
+    def observe_meals(self, current_time_min):
+        self.meal_context.observe_meals(current_time_min)
+        self.meal_context.update(current_time_min)
+    # ------------------------------------------------------------------
+    # Safety Context
+    # ------------------------------------------------------------------
+
+    def build_state(
+        self,
+        bg,
+        bg_rate,
+        proposed_insulin,
+        interval_minutes=5,
+    ):
+        """
+        Erstellt den Safety Context vor der aktuellen Insulinabgabe.
+        """
+
+        iob = self.estimate_iob()
+        iob_excess = self.estimate_excess_iob()
+
+        diob_dt = self.estimate_diob_dt(
+            current_iob=iob,
+            interval_minutes=interval_minutes,
+        )
+
+        basal_rate_mU_min = self.basal_rate_U_min * 1000.0
+        proposed_excess = (
+            float(proposed_insulin) - basal_rate_mU_min
+        )
+
+        absorption = self.meal_context.get_absorption_features()
+
+        state = WrapperState(
+            bg=float(bg),
+            bg_rate=None if bg_rate is None else float(bg_rate),
+            iob=float(iob),
+            iob_excess=float(iob_excess),
+            diob_dt=None if diob_dt is None else float(diob_dt),
+            proposed_insulin=float(proposed_insulin),
+            proposed_excess=float(proposed_excess),
+            meal_events=self.meal_context.get_context(),
+            gut_glucose_mmol=absorption["gut_glucose_mmol"],
+            glucose_appearance_mmol_min=(
+                absorption["glucose_appearance_mmol_min"]
+            ),
+        )
+
+        self.last_state = state
+
+        return state
+
+    # ------------------------------------------------------------------
+    # Safety-Bewertung
+    # ------------------------------------------------------------------
+
+    def assess(self, state):
+        """Bewertet Safety State und Controlleraktion getrennt."""
+
+        safety_state, action_assessment = self.safety_rules.assess(state)
+
+        self.last_safety_state = safety_state
+        self.last_action_assessment = action_assessment
+
+        return safety_state, action_assessment
+
+    # ------------------------------------------------------------------
+    # Mitigation
+    # ------------------------------------------------------------------
+
+    def mitigate(self, state, safety_state, action_assessment):
+        proposed = state.proposed_insulin
+
+        # HYPOGLYKÄMIE-Risiko behandeln
+        if action_assessment == MealSafetyRules.ACTION_UNSAFE_OVERDELIVERY:
+
+            # 1. Kritische Hypoglykämie: Insulin stoppen
+            if safety_state in (
+                MealSafetyRules.STATE_HYPO_CRITICAL,
+                MealSafetyRules.STATE_HYPO_RECOVERING,
+            ):
+                return 0.0
+
+            # 2. Hypo-Warning: Auf Basalrate begrenzen
+            if safety_state in (
+                MealSafetyRules.STATE_HYPO_WARNING,
+                MealSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
+            ):
+                basal_mU_min = self.basal_rate_U_hr * 1000.0 / 60.0
+                return min(proposed, basal_mU_min)
+
+            # 3. Technische Maximalrate durchsetzen
+            return min(proposed, self.max_insulin_rate_mU_min)
+
+        # HYPERGLYKÄMIE-Risiko behandeln
+        # 1. Hyper-Warning: höchstens auf Basalrate anheben
+        if action_assessment == MealSafetyRules.ACTION_UNSAFE_UNDERDELIVERY:
+            if safety_state ==MealSafetyRules.STATE_HYPER_WARNING:
+                basal_mU_min = self.basal_rate_U_min * 1000.0
+
+                return min(
+                    max(proposed, basal_mU_min),
+                    self.max_insulin_rate_mU_min,
+                )
+            
+            if safety_state == MealSafetyRules.STATE_HYPER_CRITICAL:
+                # 2. Hyper-Critical: Korrekturinsulin + Basalrate
+                return self.calculate_hyper_correction(state)
+
+        return proposed
+
+    def calculate_hyper_correction(self, state):
+        """
+        Experimentelle Hyperglykämie-Mitigation.
+
+        Berechnet eine zusätzliche Insulinrate aus dem
+        Korrekturfaktor und einem Hovorka-basierten IOB-Proxy.
+
+        Angelehnt an Deshpande et al., Gleichung (30).
+        """
+
+        proposed = state.proposed_insulin
+        basal_mU_min = self.basal_rate_U_min * 1000.0
+
+        # Fehlende oder ungültige Patientendaten:
+        # keine zusätzliche Korrektur berechnen.
+        if (
+            self.correction_factor is None
+            or not np.isfinite(self.correction_factor)
+            or self.correction_factor <= 0.0
+        ):
+            raise ValueError(
+                "Ein positiver correction_factor ist erforderlich."
+            )
+
+        # Bei nicht steigendem BG keine zusätzliche
+        # Korrektur über die Basalrate hinaus.
+        if state.bg_rate is None or state.bg_rate <= 0.0:
+            return min(
+                max(proposed, basal_mU_min),
+                self.max_insulin_rate_mU_min,
+            )
+
+        # 1. Gemeinsames IOB-begrenztes Korrekturbudget [U]
+        remaining_correction_U = (
+            self.safety_rules.calculate_correction_budget(state)
+        )
+
+        # 2. Korrekturbudget in eine Rate umrechnen
+        correction_rate_mU_min = (
+            remaining_correction_U * 1000.0 / self.tmaxI
+        )
+
+        # 3. Basalrate plus zusätzliche Korrekturrate
+        target_rate_mU_min = (
+            basal_mU_min + correction_rate_mU_min
+        )
+
+        # 4. Controlleranforderung nicht unterschreiten
+        # und technische Maximalrate einhalten
+        return min(
+            max(proposed, target_rate_mU_min),
+            self.max_insulin_rate_mU_min,
+        )
+
+    # ------------------------------------------------------------------
+    # Evaluation
+    # ------------------------------------------------------------------
+
+    def evaluate(
+        self,
+        proposed_insulin,
+        sample=None,
+        interval_minutes=5,
+    ):
+        """
+        Bewertet die vorgeschlagene Insulinaktion anhand
+        des zuvor erfassten Safety Contexts.
+
+        Die Insulinrate wird derzeit noch nicht verändert.
+        """
+
+        if self.current_bg is None:
+            raise RuntimeError(
+                "Vor evaluate() muss observe() aufgerufen werden."
+            )
+
+        state = self.build_state(
+            bg=self.current_bg,
+            bg_rate=self.current_bg_rate,
+            proposed_insulin=proposed_insulin,
+            interval_minutes=interval_minutes,
+        )
+
+        safety_state, action_assessment = self.assess(state)
+
+        # Standardmäßig MPC-Vorschlag unverändert übernehmen
+        delivered_insulin = state.proposed_insulin
+
+        # Mitigation nur bei erkannter unsicherer Aktion
+        if (
+            self.intervention_enabled
+            and action_assessment in (
+                MealSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
+                MealSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
+            )
+        ):
+            delivered_insulin = self.mitigate(
+                state=state,
+                safety_state=safety_state,
+                action_assessment=action_assessment,
+            )
+
+        # Hat der Wrapper die vorgeschlagene Rate tatsächlich verändert?
+        mitigation_applied = (
+            abs(delivered_insulin - state.proposed_insulin)
+            > self.INSULIN_EPS
+        )
+    
+        # Protokollierung
+        self.record_csv_row(state=state, sample=sample, safety_state=safety_state, action_assessment=action_assessment, mitigation_applied=mitigation_applied,)
+
+        # Statistik
+        self.update_stats(state=state, safety_state=safety_state, action_assessment=action_assessment, mitigation_applied=mitigation_applied,)
+
+        return delivered_insulin
+
+
+    # ------------------------------------------------------------------
+    # Statistik
+    # ------------------------------------------------------------------
+
+    def record_csv_row(self, state, sample, safety_state, action_assessment, mitigation_applied):
+        return self.statistics.record_csv_row(
+            state, sample, safety_state, action_assessment, mitigation_applied
+        )
+
+    def update_stats(self, state, safety_state, action_assessment, mitigation_applied):
+        return self.statistics.update_stats(
+            state, safety_state, action_assessment, mitigation_applied
+        )
+
+    def print_summary(self):
+        return self.statistics.print_summary()
