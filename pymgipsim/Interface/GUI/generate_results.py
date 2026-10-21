@@ -133,15 +133,31 @@ def run_simulation(uploaded_scenario):
 
         settings_file = generate_inputs_main(scenario_instance=settings_file, args=args,
                                              results_folder_path=st.session_state.results_folder_path)
-
+    
+    #------------------ Erweitern der GUI um zwischen Snack (5 Minuten) und Meal (20 Minuten) wählen zu können.
+    #------------------ Funktionen sind bereits vorhanden, ausschließlich manuelle Auswahl wird erweitert.
+    #------------------ Zusätzlich in der GUI unter Interface/GUI/meals.py Spalte angepasst.
     if st.session_state.meal_generation_mode == "manual":
-        settings_file.inputs.meal_carb.start_time = [st.session_state.args.manual_meal_times] * len(args.patient_names)
-        settings_file.inputs.meal_carb.magnitude = [st.session_state.args.manual_meal_amounts] * len(args.patient_names)
-        settings_file.inputs.meal_carb.duration = [[20] * len(st.session_state.args.manual_meal_times)] * len(
-            args.patient_names)
-        settings_file.inputs.snack_carb.start_time = [[]] * len(args.patient_names)
-        settings_file.inputs.snack_carb.magnitude = [[]] * len(args.patient_names)
-        settings_file.inputs.snack_carb.duration = [[]] * len(args.patient_names)
+
+        times = args.manual_meal_times
+        amounts = args.manual_meal_amounts
+        types = args.manual_meal_types
+
+        meal_times = [t for t, typ in zip(times, types) if typ == "Meal"]
+        meal_amounts = [a for a, typ in zip(amounts, types) if typ == "Meal"]
+
+        snack_times = [t for t, typ in zip(times, types) if typ == "Snack"]
+        snack_amounts = [a for a, typ in zip(amounts, types) if typ == "Snack"]
+
+        n_patients = len(args.patient_names)
+
+        settings_file.inputs.meal_carb.start_time = [meal_times.copy() for _ in range(n_patients)]
+        settings_file.inputs.meal_carb.magnitude = [meal_amounts.copy() for _ in range(n_patients)]
+        settings_file.inputs.meal_carb.duration = [[20] * len(meal_times) for _ in range(n_patients)]
+
+        settings_file.inputs.snack_carb.start_time = [snack_times.copy() for _ in range(n_patients)]
+        settings_file.inputs.snack_carb.magnitude = [snack_amounts.copy() for _ in range(n_patients)]
+        settings_file.inputs.snack_carb.duration = [[5] * len(snack_times) for _ in range(n_patients)]
     if st.session_state.activity_type == "🏃‍ Running":
         settings_file.inputs.running_speed.start_time = [st.session_state.args.manual_running_start_time] * len(
             args.patient_names)
