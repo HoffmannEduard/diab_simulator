@@ -2,7 +2,7 @@
 import numpy as np
 
 
-class BaselineSafetyRules:
+class MealSafetyRules:
     """
     Baseline-Safety-Regeln ohne Meal-/Activity-Kontext.
 

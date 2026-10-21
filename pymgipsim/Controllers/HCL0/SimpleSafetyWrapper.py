@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 import numpy as np
 from pymgipsim.VirtualPatient.Models import T1DM
-from .SafetyRules import BaselineSafetyRules
+from .SafetyRules import MealSafetyRules
 import csv
 from pathlib import Path
 
@@ -202,7 +202,7 @@ class SimpleSafetyWrapper:
         self.previous_bg = None
         self.current_bg_rate = None
 
-        self.safety_rules = BaselineSafetyRules(
+        self.safety_rules = MealSafetyRules(
             bg_target=self.target_bg_mg_dl,
             max_insulin_rate_mU_min=self.max_insulin_rate_mU_min,
             correction_factor=self.correction_factor,
@@ -447,19 +447,19 @@ class SimpleSafetyWrapper:
         proposed = state.proposed_insulin
 
         # HYPOGLYKÄMIE-Risiko behandeln
-        if action_assessment == BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY:
+        if action_assessment == MealSafetyRules.ACTION_UNSAFE_OVERDELIVERY:
 
             # 1. Kritische Hypoglykämie: Insulin stoppen
             if safety_state in (
-                BaselineSafetyRules.STATE_HYPO_CRITICAL,
-                BaselineSafetyRules.STATE_HYPO_RECOVERING,
+                MealSafetyRules.STATE_HYPO_CRITICAL,
+                MealSafetyRules.STATE_HYPO_RECOVERING,
             ):
                 return 0.0
 
             # 2. Hypo-Warning: Auf Basalrate begrenzen
             if safety_state in (
-                BaselineSafetyRules.STATE_HYPO_WARNING,
-                BaselineSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
+                MealSafetyRules.STATE_HYPO_WARNING,
+                MealSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
             ):
                 basal_mU_min = self.basal_rate_U_hr * 1000.0 / 60.0
                 return min(proposed, basal_mU_min)
@@ -469,8 +469,8 @@ class SimpleSafetyWrapper:
 
         # HYPERGLYKÄMIE-Risiko behandeln
         # 1. Hyper-Warning: höchstens auf Basalrate anheben
-        if action_assessment == BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY:
-            if safety_state ==BaselineSafetyRules.STATE_HYPER_WARNING:
+        if action_assessment == MealSafetyRules.ACTION_UNSAFE_UNDERDELIVERY:
+            if safety_state ==MealSafetyRules.STATE_HYPER_WARNING:
                 basal_mU_min = self.basal_rate_U_min * 1000.0
 
                 return min(
@@ -478,7 +478,7 @@ class SimpleSafetyWrapper:
                     self.max_insulin_rate_mU_min,
                 )
             
-            if safety_state == BaselineSafetyRules.STATE_HYPER_CRITICAL:
+            if safety_state == MealSafetyRules.STATE_HYPER_CRITICAL:
                 # 2. Hyper-Critical: Korrekturinsulin + Basalrate
                 return self.calculate_hyper_correction(state)
 
@@ -576,8 +576,8 @@ class SimpleSafetyWrapper:
         if (
             self.intervention_enabled
             and action_assessment in (
-                BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
-                BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
+                MealSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
+                MealSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
             )
         ):
             delivered_insulin = self.mitigate(
@@ -665,10 +665,10 @@ class SimpleSafetyWrapper:
         stats.proposed_insulin_sum += state.proposed_insulin
 
         # Safety State
-        if safety_state == BaselineSafetyRules.STATE_NORMAL:
+        if safety_state == MealSafetyRules.STATE_NORMAL:
             stats.normal_state_count += 1
 
-        elif safety_state == BaselineSafetyRules.STATE_UNKNOWN:
+        elif safety_state == MealSafetyRules.STATE_UNKNOWN:
             stats.unknown_state_count += 1
 
         else:
@@ -678,7 +678,7 @@ class SimpleSafetyWrapper:
             )
 
         # Controller Action
-        if action_assessment == BaselineSafetyRules.ACTION_SAFE:
+        if action_assessment == MealSafetyRules.ACTION_SAFE:
             stats.safe_action_count += 1
 
         else:
@@ -721,25 +721,25 @@ class SimpleSafetyWrapper:
         print("--- Safety States ---")
 
         states = [
-            BaselineSafetyRules.STATE_NORMAL,
-            BaselineSafetyRules.STATE_UNKNOWN,
-            BaselineSafetyRules.STATE_UNCLASSIFIED,
-            BaselineSafetyRules.STATE_HYPO_WARNING,
-            BaselineSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
-            BaselineSafetyRules.STATE_HYPO_CRITICAL,
-            BaselineSafetyRules.STATE_HYPO_RECOVERING,
-            BaselineSafetyRules.STATE_HYPER_WARNING,
-            BaselineSafetyRules.STATE_HYPER_CRITICAL,
-            BaselineSafetyRules.STATE_HYPER_RECOVERING,
+            MealSafetyRules.STATE_NORMAL,
+            MealSafetyRules.STATE_UNKNOWN,
+            MealSafetyRules.STATE_UNCLASSIFIED,
+            MealSafetyRules.STATE_HYPO_WARNING,
+            MealSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
+            MealSafetyRules.STATE_HYPO_CRITICAL,
+            MealSafetyRules.STATE_HYPO_RECOVERING,
+            MealSafetyRules.STATE_HYPER_WARNING,
+            MealSafetyRules.STATE_HYPER_CRITICAL,
+            MealSafetyRules.STATE_HYPER_RECOVERING,
         ]
 
         for safety_state in states:
-            if safety_state == BaselineSafetyRules.STATE_NORMAL:
+            if safety_state == MealSafetyRules.STATE_NORMAL:
                 count = stats.normal_state_count
-            elif safety_state == BaselineSafetyRules.STATE_UNKNOWN:
+            elif safety_state == MealSafetyRules.STATE_UNKNOWN:
                 count = stats.unknown_state_count
 
-            elif safety_state == BaselineSafetyRules.STATE_UNCLASSIFIED:
+            elif safety_state == MealSafetyRules.STATE_UNCLASSIFIED:
                 count = stats.unclassified_state_count
             else:
                 count = stats.risk_counts.get(safety_state, 0)
@@ -768,12 +768,12 @@ class SimpleSafetyWrapper:
         print()
         print("--- Action Assessments ---")
         actions = [
-            BaselineSafetyRules.ACTION_SAFE,
-            BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
-            BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
+            MealSafetyRules.ACTION_SAFE,
+            MealSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
+            MealSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
         ]
         for action in actions:
-            if action == BaselineSafetyRules.ACTION_SAFE:
+            if action == MealSafetyRules.ACTION_SAFE:
                 count = stats.safe_action_count
             else:
                 count = stats.action_counts.get(action, 0)
