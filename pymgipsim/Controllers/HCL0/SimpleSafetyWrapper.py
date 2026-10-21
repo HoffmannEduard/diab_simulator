@@ -4,6 +4,7 @@ from pymgipsim.VirtualPatient.Models import T1DM
 from .SafetyRules import MealSafetyRules
 import csv
 from pathlib import Path
+from .MealContext import MealContext
 
 
 
@@ -94,6 +95,8 @@ class WrapperState:
     proposed_insulin: float # zu bewertende Controller-Aktion
     proposed_excess: float
 
+    meal_events: tuple = ()
+
 
 class SimpleSafetyWrapper:
     """
@@ -129,6 +132,24 @@ class SimpleSafetyWrapper:
             np.asarray(scenario_instance.patient.model.parameters)
         )
 
+        meal_events = []
+
+        for event_type, source in (
+            ("Meal", scenario_instance.inputs.meal_carb),
+            ("Snack", scenario_instance.inputs.snack_carb),
+        ):
+            times = source.start_time[patient_idx]
+            amounts = source.magnitude[patient_idx]
+            durations = source.duration[patient_idx]
+
+            for time, amount, duration in zip(times, amounts, durations):
+                meal_events.append((
+                    float(time),
+                    float(amount),
+                    event_type,
+                    float(duration)
+                ))
+
         return cls(
             patient_idx=patient_idx,
             tmaxI=float(model_parameters.tmaxI[patient_idx]),
@@ -137,6 +158,7 @@ class SimpleSafetyWrapper:
                 demographic.correction_bolus[patient_idx]
             ),
             target_bg_mg_dl=target_bg_mg_dl,
+            meal_events=meal_events,
             intervention_enabled=intervention_enabled,
         )
 
@@ -148,6 +170,7 @@ class SimpleSafetyWrapper:
         basal_rate_U_hr=None,
         correction_factor=None,
         target_bg_mg_dl=None,
+        meal_events=None,
         intervention_enabled=False,
     ):
         # CSV-Logging
@@ -201,6 +224,9 @@ class SimpleSafetyWrapper:
         self.current_bg = None
         self.previous_bg = None
         self.current_bg_rate = None
+
+        # Mahlzeitenkontext
+        self.meal_context = MealContext(meal_events)
 
         self.safety_rules = MealSafetyRules(
             bg_target=self.target_bg_mg_dl,
@@ -352,7 +378,7 @@ class SimpleSafetyWrapper:
 
 
     # --------------------------------------------------
-    # CGM-Messwerte
+    # Observation (CGM-Messwerte, Meals)
     # --------------------------------------------------
 
     def observe(self, bg_mg_dl, interval_minutes=5):
@@ -383,6 +409,8 @@ class SimpleSafetyWrapper:
         self.previous_bg = self.current_bg
         self.current_bg = bg
 
+    def observe_meals(self, current_time_min):
+        self.meal_context.observe_meals(current_time_min)
     # ------------------------------------------------------------------
     # Safety Context
     # ------------------------------------------------------------------
@@ -419,6 +447,7 @@ class SimpleSafetyWrapper:
             diob_dt=None if diob_dt is None else float(diob_dt),
             proposed_insulin=float(proposed_insulin),
             proposed_excess=float(proposed_excess),
+            meal_events=self.meal_context.get_context(),
         )
 
         self.last_state = state
@@ -630,6 +659,24 @@ class SimpleSafetyWrapper:
             "iob_U": state.iob,
             "iob_excess_U": state.iob_excess,
             "diob_dt_U_min": state.diob_dt,
+
+            # Mahlzeitenkontext
+            "meal_event_count": len(state.meal_events),
+
+            "last_meal_time_min": (
+                state.meal_events[-1][0]
+                if state.meal_events else None
+            ),
+
+            "last_meal_carbs_g": (
+                state.meal_events[-1][1]
+                if state.meal_events else None
+            ),
+
+            "last_meal_type": (
+                state.meal_events[-1][2]
+                if state.meal_events else None
+            ),
 
             # Controlleraktion
             "proposed_insulin_mU_min": state.proposed_insulin,

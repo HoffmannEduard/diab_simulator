@@ -47,7 +47,7 @@ class VanillaMPC:
         # =====================================================
         # CUSTOM: Fault Injector
         # =====================================================
-        self.fault_injection_enabled = True
+        self.fault_injection_enabled = False
 
         self.fault_injector = FaultInjector(
             fault_type="ADDITIVE",
@@ -63,7 +63,7 @@ class VanillaMPC:
             scenario_instance=scenario_instance,
             patient_idx=patient_idx,
             target_bg_mg_dl=110.0,
-            intervention_enabled=True,
+            intervention_enabled=False,
         )
 
 
@@ -468,6 +468,11 @@ class VanillaMPC:
         self.safety_wrapper.observe(
             bg_mg_dl=G,
             interval_minutes=self.T,
+        )
+
+        # Aktuell bekannt gewordene Mahlzeiten erfassen
+        self.safety_wrapper.observe_meals(
+            current_time_min=sample
         )
 
         # 2. Vorgeschlagene Insulinaktion bewerten
