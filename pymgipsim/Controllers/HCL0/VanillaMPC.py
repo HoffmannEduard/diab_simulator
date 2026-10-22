@@ -51,8 +51,8 @@ class VanillaMPC:
 
         self.fault_injector = FaultInjector(
             fault_type="ADDITIVE",
-            start_sample=500,
-            end_sample=700,
+            start_sample=600,
+            end_sample=800,
             fault_rate=50.0
         )
 
@@ -63,7 +63,7 @@ class VanillaMPC:
             scenario_instance=scenario_instance,
             patient_idx=patient_idx,
             target_bg_mg_dl=110.0,
-            intervention_enabled=False,
+            intervention_enabled=True,
         )
 
 

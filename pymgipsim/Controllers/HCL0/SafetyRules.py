@@ -4,7 +4,7 @@ import numpy as np
 
 class MealSafetyRules:
     """
-    Baseline-Safety-Regeln ohne Meal-/Activity-Kontext.
+    Meal-Safety-Regeln ohne Activity-Kontext.
 
     Zweistufige Bewertung:
     1. Physiologischer Safety State
@@ -203,17 +203,32 @@ class MealSafetyRules:
 
         
         # 3. Hypo-Warning und Insulinakkumulation
+        # 3a. Bisherige Akkumulationswarnung
+        old_accumulating = (
+            bg == "BELOW_TARGET"
+            and trend == "FALLING"
+            and iob == "POSITIVE"
+            and iob_trend == "INCREASING"
+        )
+
+        # 3b. Neue Akkumulationswarnung mit Mahlzeitenkontext
+        d_appearance_dt = state.d_glucose_appearance_dt_mmol_min2
+
+        meal_accumulating = (
+            trend == "FALLING"
+            and iob == "POSITIVE"
+            and iob_trend == "INCREASING"
+            and self._valid(state.glucose_appearance_mmol_min)
+            and state.glucose_appearance_mmol_min > 0.0
+            and self._valid(d_appearance_dt)
+            and d_appearance_dt < 0.0
+        )
+
+        if old_accumulating or meal_accumulating:
+            return self.STATE_HYPO_WARNING_ACCUMULATING
+
+        # 3c. Prädiktive Hypo-Warnung
         if bg == "BELOW_TARGET":
-
-            # 3a. Akkumulierendes Insulin bei fallendem BG
-            if (
-                trend == "FALLING"
-                and iob == "POSITIVE"
-                and iob_trend == "INCREASING"
-            ):
-                return self.STATE_HYPO_WARNING_ACCUMULATING
-
-            # 3b. Prädiktive Hypo-Warnung
             if (
                 trend == "FALLING"
                 and projected_bg is not None
