@@ -4,6 +4,7 @@ from pymgipsim.VirtualPatient.Models import T1DM
 from .SafetyRules import MealSafetyRules
 from .MealContext import MealContext
 from .WrapperStatistics import WrapperStatistics
+from .MealInsulinBudget import MealInsulinBudget
 
 
 
@@ -30,6 +31,10 @@ class WrapperState:
     gut_glucose_mmol: float = 0.0
     glucose_appearance_mmol_min: float = 0.0
     d_glucose_appearance_dt_mmol_min2: float | None = None
+    meal_budget_remaining_U: float = 0.0
+    proposed_extra_U: float = 0.0
+    meal_budget_shortfall_U: float = 0.0
+    meal_budget_exceeded: bool = False
 
 
 class SimpleSafetyWrapper:
@@ -91,6 +96,9 @@ class SimpleSafetyWrapper:
             correction_factor=float(
                 demographic.correction_bolus[patient_idx]
             ),
+            carb_insulin_ratio=float(
+                demographic.carb_insulin_ratio[patient_idx]
+            ),
             target_bg_mg_dl=target_bg_mg_dl,
             meal_events=meal_events,
             AG=float(model_parameters.AG[patient_idx]),
@@ -107,6 +115,7 @@ class SimpleSafetyWrapper:
         tmaxI=None,
         basal_rate_U_hr=None,
         correction_factor=None,
+        carb_insulin_ratio=None,
         target_bg_mg_dl=None,
         meal_events=None,
         AG=None,
@@ -132,6 +141,17 @@ class SimpleSafetyWrapper:
                 "basal_rate_U_hr muss als nichtnegative Basalrate in U/h "
                 "übergeben werden."
             )
+
+        if (
+            carb_insulin_ratio is None
+            or not np.isfinite(carb_insulin_ratio)
+            or carb_insulin_ratio <= 0.0
+        ):
+            raise ValueError(
+                "carb_insulin_ratio muss positiv und endlich sein."
+            )
+
+        self.carb_insulin_ratio = float(carb_insulin_ratio)
 
         if target_bg_mg_dl is None:
             raise ValueError(
@@ -174,6 +194,14 @@ class SimpleSafetyWrapper:
             tmaxGFast=tmaxGFast,
             start_time_min=start_time_min,
         )
+
+        # Passive Mahlzeitenbudgetverwaltung
+        self.meal_budget = MealInsulinBudget(
+            carb_insulin_ratio=self.carb_insulin_ratio,
+            horizon_min=240.0,
+        )
+
+        self.current_time_min = float(start_time_min)
 
         self.previous_glucose_appearance = None
 
@@ -257,7 +285,12 @@ class SimpleSafetyWrapper:
             insulin_rate_mU_min=insulin_rate_mU_min,
             interval_minutes=interval_minutes,
         )
-
+        self.meal_budget.record_delivery(
+            now_min=self.current_time_min,
+            delivered_rate_mU_min=insulin_rate_mU_min,
+            basal_rate_mU_min=self.basal_rate_U_min * 1000.0,
+            dt_min=interval_minutes,
+        )
         if self.csv_rows:
             self.csv_rows[-1]["delivered_insulin_mU_min"] = float(
                 insulin_rate_mU_min
@@ -385,8 +418,15 @@ class SimpleSafetyWrapper:
         self.current_bg = bg
 
     def observe_meals(self, current_time_min):
+        self.current_time_min = float(current_time_min)
+
         self.meal_context.observe_meals(current_time_min)
         self.meal_context.update(current_time_min)
+
+        self.meal_budget.observe(
+            observed_meals=self.meal_context.get_context(),
+            now_min=self.current_time_min,
+        )
     # ------------------------------------------------------------------
     # Safety Context
     # ------------------------------------------------------------------
@@ -428,6 +468,13 @@ class SimpleSafetyWrapper:
             )
         )
 
+        budget_snapshot = self.meal_budget.snapshot(
+            now_min=self.current_time_min,
+            proposed_rate_mU_min=proposed_insulin,
+            basal_rate_mU_min=self.basal_rate_U_min * 1000.0,
+            dt_min=interval_minutes,
+        )
+
         state = WrapperState(
             bg=float(bg),
             bg_rate=None if bg_rate is None else float(bg_rate),
@@ -442,6 +489,7 @@ class SimpleSafetyWrapper:
             d_glucose_appearance_dt_mmol_min2=(
                 d_glucose_appearance_dt
             ),
+            **budget_snapshot,
         )
 
         self.last_state = state
@@ -487,7 +535,12 @@ class SimpleSafetyWrapper:
                 basal_mU_min = self.basal_rate_U_hr * 1000.0 / 60.0
                 return min(proposed, basal_mU_min)
 
-            # 3. Technische Maximalrate durchsetzen
+            # 3. Mahlzeitenbudget-Risiko: Auf Basalrate begrenzen
+            if self.safety_rules.assess_meal_budget_risk(state):
+                basal_mU_min = self.basal_rate_U_min * 1000.0
+                return min(proposed, basal_mU_min)
+
+            # 4. Technische Maximalrate durchsetzen
             return min(proposed, self.max_insulin_rate_mU_min)
 
         # HYPERGLYKÄMIE-Risiko behandeln

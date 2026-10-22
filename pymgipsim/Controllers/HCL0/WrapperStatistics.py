@@ -121,6 +121,7 @@ class WrapperStatistics:
         """Protokolliert eine Safety-Bewertung für den CSV-Export."""
 
         features = self.safety_rules.last_features
+        meal_budget_risk = self.safety_rules.assess_meal_budget_risk(state)
 
         self.csv_rows.append({
             "sample": sample,
@@ -164,6 +165,12 @@ class WrapperStatistics:
             "d_glucose_appearance_dt_mmol_min2": (
                 state.d_glucose_appearance_dt_mmol_min2
             ),
+            # Mahlzeitenabhängiges Insulinbudget (Shadow Mode)
+            "meal_budget_remaining_U": state.meal_budget_remaining_U,
+            "proposed_extra_U": state.proposed_extra_U,
+            "meal_budget_shortfall_U": state.meal_budget_shortfall_U,
+            "meal_budget_exceeded": state.meal_budget_exceeded,
+            "meal_budget_risk": meal_budget_risk,
 
             # Controlleraktion
             "proposed_insulin_mU_min": state.proposed_insulin,

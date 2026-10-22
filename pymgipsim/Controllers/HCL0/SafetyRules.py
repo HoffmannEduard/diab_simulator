@@ -286,6 +286,19 @@ class MealSafetyRules:
             0.0,
         )
 
+
+    def assess_meal_budget_risk(self, state):
+        """Budgetüberschreitung bei gleichzeitigem Hypoglykämierisiko."""
+
+        return (
+            bool(state.meal_budget_exceeded)
+            and self._valid(state.bg_rate)
+            and state.bg_rate < -self.BG_RATE_EPS
+            and self._valid(state.iob_excess)
+            and state.iob_excess > 0.0
+        )
+
+
     def assess_action(self, state, safety_state):
         """
         Bewertet die vorgeschlagene Insulinrate in mU/min.
@@ -313,6 +326,13 @@ class MealSafetyRules:
         if (
             self.max_insulin_rate_mU_min is not None
             and proposed > self.max_insulin_rate_mU_min + self.INSULIN_EPS
+        ):
+            return self.ACTION_UNSAFE_OVERDELIVERY
+
+        # Mahlzeitenbudget: zusätzliche Insulinabgabe bei Hypoglykämierisiko
+        if (
+            self.assess_meal_budget_risk(state)
+            and proposed_excess > self.INSULIN_EPS
         ):
             return self.ACTION_UNSAFE_OVERDELIVERY
 

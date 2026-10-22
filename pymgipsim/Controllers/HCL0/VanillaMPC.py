@@ -47,12 +47,12 @@ class VanillaMPC:
         # =====================================================
         # CUSTOM: Fault Injector
         # =====================================================
-        self.fault_injection_enabled = False
+        self.fault_injection_enabled = True
 
         self.fault_injector = FaultInjector(
             fault_type="ADDITIVE",
-            start_sample=600,
-            end_sample=800,
+            start_sample=500,
+            end_sample=700,
             fault_rate=50.0
         )
 
