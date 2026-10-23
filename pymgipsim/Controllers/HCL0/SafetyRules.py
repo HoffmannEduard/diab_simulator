@@ -203,31 +203,17 @@ class MealSafetyRules:
 
         
         # 3. Hypo-Warning und Insulinakkumulation
-        # 3a. Bisherige Akkumulationswarnung
-        old_accumulating = (
-            bg == "BELOW_TARGET"
-            and trend == "FALLING"
-            and iob == "POSITIVE"
-            and iob_trend == "INCREASING"
-        )
-
-        # 3b. Neue Akkumulationswarnung mit Mahlzeitenkontext
-        d_appearance_dt = state.d_glucose_appearance_dt_mmol_min2
-
-        meal_accumulating = (
+        # 3a. Akkumulationswarnung
+        accumulating = (
             trend == "FALLING"
             and iob == "POSITIVE"
             and iob_trend == "INCREASING"
-            and self._valid(state.glucose_appearance_mmol_min)
-            and state.glucose_appearance_mmol_min > 0.0
-            and self._valid(d_appearance_dt)
-            and d_appearance_dt < 0.0
         )
 
-        if old_accumulating or meal_accumulating:
+        if accumulating:
             return self.STATE_HYPO_WARNING_ACCUMULATING
 
-        # 3c. Prädiktive Hypo-Warnung
+        # 3b. Prädiktive Hypo-Warnung
         if bg == "BELOW_TARGET":
             if (
                 trend == "FALLING"
@@ -286,7 +272,6 @@ class MealSafetyRules:
             0.0,
         )
 
-
     def assess_meal_budget_risk(self, state):
         """Budgetüberschreitung bei gleichzeitigem Hypoglykämierisiko."""
 
@@ -297,7 +282,6 @@ class MealSafetyRules:
             and self._valid(state.iob_excess)
             and state.iob_excess > 0.0
         )
-
 
     def assess_action(self, state, safety_state):
         """
