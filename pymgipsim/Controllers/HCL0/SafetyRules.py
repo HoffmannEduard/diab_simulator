@@ -40,6 +40,7 @@ class MealSafetyRules:
     STATE_HYPO_RECOVERING = "HYPO_RECOVERING"
 
     STATE_HYPER_WARNING = "HYPER_WARNING"
+    STATE_HYPER_WARNING_MEAL = "HYPER_WARNING_MEAL"
     STATE_HYPER_CRITICAL = "HYPER_CRITICAL"
     STATE_HYPER_RECOVERING = "HYPER_RECOVERING"
 
@@ -222,7 +223,23 @@ class MealSafetyRules:
             ):
                 return self.STATE_HYPO_WARNING
 
-        # 4. Hyper-Warning
+        # 4. Mahlzeitenabhängige Hyper-Warnung
+        # Hat Vorrang vor der allgemeinen Hyper-Warnung.
+        meal_hyper = (
+            bg == "ABOVE_TARGET"
+            and self._valid(state.bg_rate)
+            and state.bg_rate > 0.0
+            and self._valid(state.glucose_appearance_mmol_min)
+            and state.glucose_appearance_mmol_min > 0.0
+            and self._valid(state.d_glucose_appearance_dt_mmol_min2)
+            and state.d_glucose_appearance_dt_mmol_min2 > 0.0
+        )
+
+        if meal_hyper:
+            return self.STATE_HYPER_WARNING_MEAL
+
+        # 5. Allgemeine Hyper-Warnung
+        # Bleibt unabhängig vom Mahlzeitenkontext erhalten.
         if bg == "ABOVE_TARGET" and trend == "RISING":
 
             if iob == "UNKNOWN":
@@ -231,8 +248,8 @@ class MealSafetyRules:
             if iob in ("NEGATIVE", "NEUTRAL"):
                 return self.STATE_HYPER_WARNING
 
-        # Keine der definierten Risikoregeln erfüllt
         return self.STATE_NORMAL
+
 
     # ---- ACTION ----
     def calculate_correction_budget(self, state):
@@ -319,6 +336,14 @@ class MealSafetyRules:
             and proposed_excess > self.INSULIN_EPS
         ):
             return self.ACTION_UNSAFE_OVERDELIVERY
+   
+        # Mahlzeitenkontext: mögliche Unterdosierung
+        if safety_state == self.STATE_HYPER_WARNING_MEAL:
+            if (
+                self._valid(iob_excess)
+                and proposed_excess < -self.INSULIN_EPS
+            ):
+                return self.ACTION_UNSAFE_UNDERDELIVERY
 
         # 2. Akuter hypoglykämischer Bereich
         if safety_state in (

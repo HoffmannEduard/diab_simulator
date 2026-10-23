@@ -544,8 +544,8 @@ class SimpleSafetyWrapper:
             return min(proposed, self.max_insulin_rate_mU_min)
 
         # HYPERGLYKÄMIE-Risiko behandeln
-        # 1. Hyper-Warning: höchstens auf Basalrate anheben
         if action_assessment == MealSafetyRules.ACTION_UNSAFE_UNDERDELIVERY:
+            # 1. Hyper-Warning: höchstens auf Basalrate anheben
             if safety_state ==MealSafetyRules.STATE_HYPER_WARNING:
                 basal_mU_min = self.basal_rate_U_min * 1000.0
 
@@ -553,9 +553,12 @@ class SimpleSafetyWrapper:
                     max(proposed, basal_mU_min),
                     self.max_insulin_rate_mU_min,
                 )
-            
+ 
+            if safety_state == MealSafetyRules.STATE_HYPER_WARNING_MEAL:
+                return self.calculate_hyper_correction(state)
+
+            # 2. Hyper-Critical: Korrekturinsulin + Basalrate
             if safety_state == MealSafetyRules.STATE_HYPER_CRITICAL:
-                # 2. Hyper-Critical: Korrekturinsulin + Basalrate
                 return self.calculate_hyper_correction(state)
 
         return proposed

@@ -273,6 +273,7 @@ class WrapperStatistics:
             MealSafetyRules.STATE_HYPO_RECOVERING,
             MealSafetyRules.STATE_HYPER_WARNING,
             MealSafetyRules.STATE_HYPER_CRITICAL,
+            MealSafetyRules.STATE_HYPER_WARNING_MEAL,
             MealSafetyRules.STATE_HYPER_RECOVERING,
         ]
 
