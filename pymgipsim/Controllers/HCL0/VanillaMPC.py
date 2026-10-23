@@ -475,6 +475,11 @@ class VanillaMPC:
             current_time_min=sample
         )
 
+        # Aktuelle Herzfrequenz erfassen um Activity abzuleiten
+        self.safety_wrapper.observe_activity(
+            current_time_min=sample
+        )
+
         # 2. Vorgeschlagene Insulinaktion bewerten
         insulin_rate = self.safety_wrapper.evaluate(
             proposed_insulin=insulin_rate,

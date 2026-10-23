@@ -5,6 +5,8 @@ from .SafetyRules import CombinedSafetyRules
 from .MealContext import MealContext
 from .WrapperStatistics import WrapperStatistics
 from .MealInsulinBudget import MealInsulinBudget
+from .ActivityContext import ActivityContext
+from pymgipsim.InputGeneration.signal import Signal
 
 
 
@@ -35,6 +37,11 @@ class WrapperState:
     proposed_extra_U: float = 0.0
     meal_budget_shortfall_U: float = 0.0
     meal_budget_exceeded: bool = False
+
+    activity_state: str = "INACTIVE"
+    heart_rate_bpm: float | None = None
+    hrr_relative: float = 0.0
+    minutes_since_activity_end: float | None = None
 
 
 class SimpleSafetyWrapper:
@@ -70,6 +77,22 @@ class SimpleSafetyWrapper:
         model_parameters = T1DM.ExtHovorka.Parameters(
             np.asarray(scenario_instance.patient.model.parameters)
         )
+        
+        # Herzfrequenzsignal aus dem bereits erzeugten Szenario
+        time = np.arange(
+            scenario_instance.settings.start_time,
+            scenario_instance.settings.end_time,
+            scenario_instance.settings.sampling_time,
+        )
+
+        heart_rate_events = scenario_instance.inputs.heart_rate
+
+        heart_rate_signal = Signal(
+            time=time,
+            sampling_time=scenario_instance.settings.sampling_time,
+            start_time=heart_rate_events.start_time,
+            magnitude=heart_rate_events.magnitude,
+        ).sampled_signal
 
         meal_events = []
 
@@ -106,6 +129,12 @@ class SimpleSafetyWrapper:
             tmaxGFast=float(model_parameters.tmaxGFast[patient_idx]),
             start_time_min=float(scenario_instance.settings.start_time),
             intervention_enabled=intervention_enabled,
+            heart_rate_signal=heart_rate_signal[patient_idx],
+            HRrest=float(model_parameters.HRrest[patient_idx]),
+            HRmax=float(model_parameters.HRmax[patient_idx]),
+            sampling_time_min=float(
+                scenario_instance.settings.sampling_time
+            ),
         )
 
 
@@ -123,6 +152,10 @@ class SimpleSafetyWrapper:
         tmaxGFast=None,
         start_time_min=0.0,
         intervention_enabled=False,
+        heart_rate_signal=None,
+        HRrest=None,
+        HRmax=None,
+        sampling_time_min=1.0,
     ):
         # CSV-Logging
         self.patient_idx = int(patient_idx)
@@ -199,6 +232,15 @@ class SimpleSafetyWrapper:
         self.meal_budget = MealInsulinBudget(
             carb_insulin_ratio=self.carb_insulin_ratio,
             horizon_min=240.0,
+        )
+
+        # Aktivitaetskontext
+        self.activity_context = ActivityContext(
+            heart_rate_signal=heart_rate_signal,
+            HRrest=HRrest,
+            HRmax=HRmax,
+            sampling_time_min=sampling_time_min,
+            start_time_min=start_time_min,
         )
 
         self.current_time_min = float(start_time_min)
@@ -427,6 +469,12 @@ class SimpleSafetyWrapper:
             observed_meals=self.meal_context.get_context(),
             now_min=self.current_time_min,
         )
+    
+    def observe_activity(self, current_time_min):
+        self.activity_context.observe_activity(
+            current_time_min=current_time_min
+        )
+    
     # ------------------------------------------------------------------
     # Safety Context
     # ------------------------------------------------------------------
@@ -475,6 +523,8 @@ class SimpleSafetyWrapper:
             dt_min=interval_minutes,
         )
 
+        activity_features = self.activity_context.get_features()
+
         state = WrapperState(
             bg=float(bg),
             bg_rate=None if bg_rate is None else float(bg_rate),
@@ -490,6 +540,7 @@ class SimpleSafetyWrapper:
                 d_glucose_appearance_dt
             ),
             **budget_snapshot,
+            **activity_features,
         )
 
         self.last_state = state
