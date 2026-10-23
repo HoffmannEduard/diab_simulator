@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 import numpy as np
 from pymgipsim.VirtualPatient.Models import T1DM
-from .SafetyRules import MealSafetyRules
+from .SafetyRules import CombinedSafetyRules
 from .MealContext import MealContext
 from .WrapperStatistics import WrapperStatistics
 from .MealInsulinBudget import MealInsulinBudget
@@ -205,7 +205,7 @@ class SimpleSafetyWrapper:
 
         self.previous_glucose_appearance = None
 
-        self.safety_rules = MealSafetyRules(
+        self.safety_rules = CombinedSafetyRules(
             bg_target=self.target_bg_mg_dl,
             max_insulin_rate_mU_min=self.max_insulin_rate_mU_min,
             correction_factor=self.correction_factor,
@@ -518,19 +518,19 @@ class SimpleSafetyWrapper:
         proposed = state.proposed_insulin
 
         # HYPOGLYKÄMIE-Risiko behandeln
-        if action_assessment == MealSafetyRules.ACTION_UNSAFE_OVERDELIVERY:
+        if action_assessment == CombinedSafetyRules.ACTION_UNSAFE_OVERDELIVERY:
 
             # 1. Kritische Hypoglykämie: Insulin stoppen
             if safety_state in (
-                MealSafetyRules.STATE_HYPO_CRITICAL,
-                MealSafetyRules.STATE_HYPO_RECOVERING,
+                CombinedSafetyRules.STATE_HYPO_CRITICAL,
+                CombinedSafetyRules.STATE_HYPO_RECOVERING,
             ):
                 return 0.0
 
             # 2. Hypo-Warning: Auf Basalrate begrenzen
             if safety_state in (
-                MealSafetyRules.STATE_HYPO_WARNING,
-                MealSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
+                CombinedSafetyRules.STATE_HYPO_WARNING,
+                CombinedSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
             ):
                 basal_mU_min = self.basal_rate_U_hr * 1000.0 / 60.0
                 return min(proposed, basal_mU_min)
@@ -544,9 +544,9 @@ class SimpleSafetyWrapper:
             return min(proposed, self.max_insulin_rate_mU_min)
 
         # HYPERGLYKÄMIE-Risiko behandeln
-        if action_assessment == MealSafetyRules.ACTION_UNSAFE_UNDERDELIVERY:
+        if action_assessment == CombinedSafetyRules.ACTION_UNSAFE_UNDERDELIVERY:
             # 1. Hyper-Warning: höchstens auf Basalrate anheben
-            if safety_state ==MealSafetyRules.STATE_HYPER_WARNING:
+            if safety_state ==CombinedSafetyRules.STATE_HYPER_WARNING:
                 basal_mU_min = self.basal_rate_U_min * 1000.0
 
                 return min(
@@ -554,11 +554,11 @@ class SimpleSafetyWrapper:
                     self.max_insulin_rate_mU_min,
                 )
  
-            if safety_state == MealSafetyRules.STATE_HYPER_WARNING_MEAL:
+            if safety_state == CombinedSafetyRules.STATE_HYPER_WARNING_MEAL:
                 return self.calculate_hyper_correction(state)
 
             # 2. Hyper-Critical: Korrekturinsulin + Basalrate
-            if safety_state == MealSafetyRules.STATE_HYPER_CRITICAL:
+            if safety_state == CombinedSafetyRules.STATE_HYPER_CRITICAL:
                 return self.calculate_hyper_correction(state)
 
         return proposed
@@ -655,8 +655,8 @@ class SimpleSafetyWrapper:
         if (
             self.intervention_enabled
             and action_assessment in (
-                MealSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
-                MealSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
+                CombinedSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
+                CombinedSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
             )
         ):
             delivered_insulin = self.mitigate(

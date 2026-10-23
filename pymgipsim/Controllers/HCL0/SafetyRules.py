@@ -2,7 +2,7 @@
 import numpy as np
 
 
-class MealSafetyRules:
+class CombinedSafetyRules:
     """
     Meal-Safety-Regeln ohne Activity-Kontext.
 

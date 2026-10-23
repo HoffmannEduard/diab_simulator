@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 import csv
 from pathlib import Path
-from .SafetyRules import MealSafetyRules
+from .SafetyRules import CombinedSafetyRules
 
 
 @dataclass
@@ -207,10 +207,10 @@ class WrapperStatistics:
         stats.proposed_insulin_sum += state.proposed_insulin
 
         # Safety State
-        if safety_state == MealSafetyRules.STATE_NORMAL:
+        if safety_state == CombinedSafetyRules.STATE_NORMAL:
             stats.normal_state_count += 1
 
-        elif safety_state == MealSafetyRules.STATE_UNKNOWN:
+        elif safety_state == CombinedSafetyRules.STATE_UNKNOWN:
             stats.unknown_state_count += 1
 
         else:
@@ -220,7 +220,7 @@ class WrapperStatistics:
             )
 
         # Controller Action
-        if action_assessment == MealSafetyRules.ACTION_SAFE:
+        if action_assessment == CombinedSafetyRules.ACTION_SAFE:
             stats.safe_action_count += 1
 
         else:
@@ -264,26 +264,26 @@ class WrapperStatistics:
         print("--- Safety States ---")
 
         states = [
-            MealSafetyRules.STATE_NORMAL,
-            MealSafetyRules.STATE_UNKNOWN,
-            MealSafetyRules.STATE_UNCLASSIFIED,
-            MealSafetyRules.STATE_HYPO_WARNING,
-            MealSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
-            MealSafetyRules.STATE_HYPO_CRITICAL,
-            MealSafetyRules.STATE_HYPO_RECOVERING,
-            MealSafetyRules.STATE_HYPER_WARNING,
-            MealSafetyRules.STATE_HYPER_CRITICAL,
-            MealSafetyRules.STATE_HYPER_WARNING_MEAL,
-            MealSafetyRules.STATE_HYPER_RECOVERING,
+            CombinedSafetyRules.STATE_NORMAL,
+            CombinedSafetyRules.STATE_UNKNOWN,
+            CombinedSafetyRules.STATE_UNCLASSIFIED,
+            CombinedSafetyRules.STATE_HYPO_WARNING,
+            CombinedSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
+            CombinedSafetyRules.STATE_HYPO_CRITICAL,
+            CombinedSafetyRules.STATE_HYPO_RECOVERING,
+            CombinedSafetyRules.STATE_HYPER_WARNING,
+            CombinedSafetyRules.STATE_HYPER_CRITICAL,
+            CombinedSafetyRules.STATE_HYPER_WARNING_MEAL,
+            CombinedSafetyRules.STATE_HYPER_RECOVERING,
         ]
 
         for safety_state in states:
-            if safety_state == MealSafetyRules.STATE_NORMAL:
+            if safety_state == CombinedSafetyRules.STATE_NORMAL:
                 count = stats.normal_state_count
-            elif safety_state == MealSafetyRules.STATE_UNKNOWN:
+            elif safety_state == CombinedSafetyRules.STATE_UNKNOWN:
                 count = stats.unknown_state_count
 
-            elif safety_state == MealSafetyRules.STATE_UNCLASSIFIED:
+            elif safety_state == CombinedSafetyRules.STATE_UNCLASSIFIED:
                 count = stats.unclassified_state_count
             else:
                 count = stats.risk_counts.get(safety_state, 0)
@@ -312,12 +312,12 @@ class WrapperStatistics:
         print()
         print("--- Action Assessments ---")
         actions = [
-            MealSafetyRules.ACTION_SAFE,
-            MealSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
-            MealSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
+            CombinedSafetyRules.ACTION_SAFE,
+            CombinedSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
+            CombinedSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
         ]
         for action in actions:
-            if action == MealSafetyRules.ACTION_SAFE:
+            if action == CombinedSafetyRules.ACTION_SAFE:
                 count = stats.safe_action_count
             else:
                 count = stats.action_counts.get(action, 0)
