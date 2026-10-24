@@ -428,7 +428,7 @@ class SimpleSafetyWrapper:
         return d_appearance_dt
     
     # --------------------------------------------------
-    # Observation (CGM-Messwerte, Meals)
+    # Observation (CGM-Messwerte, Meals, Activity)
     # --------------------------------------------------
 
     def observe(self, bg_mg_dl, interval_minutes=5):
@@ -586,10 +586,16 @@ class SimpleSafetyWrapper:
                 basal_mU_min = self.basal_rate_U_hr * 1000.0 / 60.0
                 return min(proposed, basal_mU_min)
 
+            # Activity-bedingte Ueberdosierung:
+            # zusaetzliches Insulin auf Basalrate begrenzen
+            if self.safety_rules.assess_activity_risk(state):
+                basal_mU_min = self.basal_rate_U_min * 1000.0
+                return min(proposed, basal_mU_min)
+            
             # 3. Mahlzeitenbudget-Risiko: Auf Basalrate begrenzen
             if self.safety_rules.assess_meal_budget_risk(state):
                 basal_mU_min = self.basal_rate_U_min * 1000.0
-                return min(proposed, basal_mU_min)
+                return min(proposed, basal_mU_min)        
 
             # 4. Technische Maximalrate durchsetzen
             return min(proposed, self.max_insulin_rate_mU_min)

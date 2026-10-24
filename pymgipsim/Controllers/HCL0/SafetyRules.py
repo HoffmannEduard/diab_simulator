@@ -44,6 +44,9 @@ class CombinedSafetyRules:
     STATE_HYPER_CRITICAL = "HYPER_CRITICAL"
     STATE_HYPER_RECOVERING = "HYPER_RECOVERING"
 
+    STATE_ACTIVITY_WARNING = "ACTIVITY_WARNING"
+    STATE_ACTIVITY_RECOVERY_WARNING = "ACTIVITY_RECOVERY_WARNING"
+
     # Bewertung der vorgeschlagenen Aktion
     ACTION_SAFE = "SAFE_ACTION"
     ACTION_UNSAFE_OVERDELIVERY = "UNSAFE_OVERDELIVERY"
@@ -223,6 +226,13 @@ class CombinedSafetyRules:
             ):
                 return self.STATE_HYPO_WARNING
 
+        # 3c. Aktivitätsabhängige Hypo-Warnung
+        if self.assess_activity_risk(state):
+            if state.activity_state == "ACTIVE":
+                return self.STATE_ACTIVITY_WARNING
+
+            return self.STATE_ACTIVITY_RECOVERY_WARNING
+
         # 4. Mahlzeitenabhängige Hyper-Warnung
         # Hat Vorrang vor der allgemeinen Hyper-Warnung.
         meal_hyper = (
@@ -300,6 +310,19 @@ class CombinedSafetyRules:
             and state.iob_excess > 0.0
         )
 
+    def assess_activity_risk(self, state):
+        """
+        Hypoglykaemierisiko bei aktiver oder kuerzlich
+        beendeter Ausdauerbelastung.
+        """
+        return (
+            state.activity_state in ("ACTIVE", "RECOVERY")
+            and self._valid(state.bg_rate)
+            and state.bg_rate < -self.BG_RATE_EPS
+            and self._valid(state.iob_excess)
+            and state.iob_excess > 0.0
+        )
+
     def assess_action(self, state, safety_state):
         """
         Bewertet die vorgeschlagene Insulinrate in mU/min.
@@ -327,6 +350,14 @@ class CombinedSafetyRules:
         if (
             self.max_insulin_rate_mU_min is not None
             and proposed > self.max_insulin_rate_mU_min + self.INSULIN_EPS
+        ):
+            return self.ACTION_UNSAFE_OVERDELIVERY
+
+        # Aktivität/Recovery: zusätzliche Insulinabgabe über Basal
+        if (
+            self.assess_activity_risk(state)
+            and self._valid(proposed_excess)
+            and proposed_excess > self.INSULIN_EPS
         ):
             return self.ACTION_UNSAFE_OVERDELIVERY
 

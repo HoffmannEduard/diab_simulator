@@ -172,6 +172,17 @@ class WrapperStatistics:
             "meal_budget_exceeded": state.meal_budget_exceeded,
             "meal_budget_risk": meal_budget_risk,
 
+            # Aktivitaetskontext
+            "activity_state": state.activity_state,
+            "heart_rate_bpm": state.heart_rate_bpm,
+            "hrr_relative": state.hrr_relative,
+            "minutes_since_activity_end": (
+                state.minutes_since_activity_end
+            ),
+            "activity_risk": (
+                self.safety_rules.assess_activity_risk(state)
+            ),
+
             # Controlleraktion
             "proposed_insulin_mU_min": state.proposed_insulin,
             "proposed_excess_mU_min": state.proposed_excess,
@@ -275,6 +286,8 @@ class WrapperStatistics:
             CombinedSafetyRules.STATE_HYPER_CRITICAL,
             CombinedSafetyRules.STATE_HYPER_WARNING_MEAL,
             CombinedSafetyRules.STATE_HYPER_RECOVERING,
+            CombinedSafetyRules.STATE_ACTIVITY_WARNING,
+            CombinedSafetyRules.STATE_ACTIVITY_RECOVERY_WARNING,
         ]
 
         for safety_state in states:
