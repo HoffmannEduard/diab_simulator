@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 import csv
 from pathlib import Path
 
-from .SafetyRules import BaselineSafetyRules
+from .SafetyRules import ActivitySafetyRules
 
 
 @dataclass
@@ -74,8 +74,8 @@ class WrapperStatistics:
     Verwaltet die CSV-Protokollierung und Laufzeitstatistik
     der Safety-Bewertungen.
 
-    Erfasst physiologische Zustände, Aktionsbewertungen,
-    Mitigationen und Glukosemetriken.
+    Erfasst physiologische Zustände, Aktivitätsmerkmale,
+    Aktionsbewertungen, Mitigationen und Glukosemetriken.
 
     Die Klasse trifft keine eigenständigen Safety- oder
     Insulindosierungsentscheidungen.
@@ -127,14 +127,15 @@ class WrapperStatistics:
         Speichert die Safety-Bewertung eines Regelungsschritts.
 
         Protokolliert den physiologischen Kontext, die
-        Controlleranforderung, den erkannten Safety State,
-        die Aktionsbewertung und den Mitigation-Status.
+        Aktivitätsmerkmale, die Controlleranforderung
+        und die Safety-Entscheidung.
 
         Die tatsächlich abgegebene Insulinrate wird nachträglich
         durch SimpleSafetyWrapper.record_delivery() ergänzt.
         """
 
         features = self.safety_rules.last_features
+        activity_risk = self.safety_rules.assess_activity_risk(state)
 
         self.csv_rows.append({
             "sample": sample,
@@ -149,6 +150,12 @@ class WrapperStatistics:
             "iob_U": state.iob,
             "iob_excess_U": state.iob_excess,
             "diob_dt_U_min": state.diob_dt,
+
+            # Aktivitätskontext
+            "activity_state": state.activity_state,
+            "heart_rate_bpm": state.heart_rate_bpm,
+            "hrr_relative": state.hrr_relative,
+            "activity_risk": activity_risk,
 
             # Controlleraktion
             "proposed_insulin_mU_min": state.proposed_insulin,
@@ -183,10 +190,10 @@ class WrapperStatistics:
         stats.bg_sum += state.bg
 
         # Safety State
-        if safety_state == BaselineSafetyRules.STATE_NORMAL:
+        if safety_state == ActivitySafetyRules.STATE_NORMAL:
             stats.normal_state_count += 1
 
-        elif safety_state == BaselineSafetyRules.STATE_UNKNOWN:
+        elif safety_state == ActivitySafetyRules.STATE_UNKNOWN:
             stats.unknown_state_count += 1
 
         else:
@@ -196,7 +203,7 @@ class WrapperStatistics:
             )
 
         # Controller Action
-        if action_assessment == BaselineSafetyRules.ACTION_SAFE:
+        if action_assessment == ActivitySafetyRules.ACTION_SAFE:
             stats.safe_action_count += 1
 
         else:
@@ -239,26 +246,28 @@ class WrapperStatistics:
         print("--- Safety States ---")
 
         states = [
-            BaselineSafetyRules.STATE_NORMAL,
-            BaselineSafetyRules.STATE_UNKNOWN,
-            BaselineSafetyRules.STATE_UNCLASSIFIED,
-            BaselineSafetyRules.STATE_HYPO_WARNING,
-            BaselineSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
-            BaselineSafetyRules.STATE_HYPO_CRITICAL,
-            BaselineSafetyRules.STATE_HYPO_RECOVERING,
-            BaselineSafetyRules.STATE_HYPER_WARNING,
-            BaselineSafetyRules.STATE_HYPER_CRITICAL,
-            BaselineSafetyRules.STATE_HYPER_RECOVERING,
+            ActivitySafetyRules.STATE_NORMAL,
+            ActivitySafetyRules.STATE_UNKNOWN,
+            ActivitySafetyRules.STATE_UNCLASSIFIED,
+            ActivitySafetyRules.STATE_HYPO_WARNING,
+            ActivitySafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
+            ActivitySafetyRules.STATE_HYPO_CRITICAL,
+            ActivitySafetyRules.STATE_HYPO_RECOVERING,
+            ActivitySafetyRules.STATE_HYPER_WARNING,
+            ActivitySafetyRules.STATE_HYPER_CRITICAL,
+            ActivitySafetyRules.STATE_HYPER_RECOVERING,
+            ActivitySafetyRules.STATE_ACTIVITY_WARNING,
+            ActivitySafetyRules.STATE_ACTIVITY_RECOVERY_WARNING,
         ]
 
         for safety_state in states:
-            if safety_state == BaselineSafetyRules.STATE_NORMAL:
+            if safety_state == ActivitySafetyRules.STATE_NORMAL:
                 count = stats.normal_state_count
 
-            elif safety_state == BaselineSafetyRules.STATE_UNKNOWN:
+            elif safety_state == ActivitySafetyRules.STATE_UNKNOWN:
                 count = stats.unknown_state_count
 
-            elif safety_state == BaselineSafetyRules.STATE_UNCLASSIFIED:
+            elif safety_state == ActivitySafetyRules.STATE_UNCLASSIFIED:
                 count = stats.unclassified_state_count
 
             else:
@@ -290,13 +299,13 @@ class WrapperStatistics:
         print("--- Action Assessments ---")
 
         actions = [
-            BaselineSafetyRules.ACTION_SAFE,
-            BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
-            BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
+            ActivitySafetyRules.ACTION_SAFE,
+            ActivitySafetyRules.ACTION_UNSAFE_OVERDELIVERY,
+            ActivitySafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
         ]
 
         for action in actions:
-            if action == BaselineSafetyRules.ACTION_SAFE:
+            if action == ActivitySafetyRules.ACTION_SAFE:
                 count = stats.safe_action_count
 
             else:

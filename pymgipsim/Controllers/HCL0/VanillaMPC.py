@@ -470,17 +470,22 @@ class VanillaMPC:
             interval_minutes=self.T,
         )
 
-        # 2. Vorgeschlagene Insulinaktion bewerten
+        # 2. Aktivitätskontext aktualisieren
+        self.safety_wrapper.observe_activity(
+            current_time_min=sample,
+        )
+
+        # 3. Vorgeschlagene Insulinaktion bewerten
         insulin_rate = self.safety_wrapper.evaluate(
             proposed_insulin=insulin_rate,
             sample=sample,
             interval_minutes=self.T,
         )
 
-        # 3. IOB erst mit der tatsächlich abgegebenen Rate aktualisieren.
+        # 4. Tatsächlich abgegebene Insulinrate erfassen
         self.safety_wrapper.record_delivery(
             insulin_rate_mU_min=insulin_rate,
-            interval_minutes=self.T
+            interval_minutes=self.T,
         )
 
         # Tatsächlich abgegebene Insulinrate an MPC zurückführen

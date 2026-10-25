@@ -2,11 +2,12 @@
 import numpy as np
 
 
-class BaselineSafetyRules:
+class ActivitySafetyRules:
     """
-    Regelbasierte Safety-Bewertung ohne Mahlzeiten- und Aktivitätskontext.
+    Regelbasierte Safety-Bewertung mit Aktivitätskontext.
 
-    Berücksichtigt Glukose- und Insulinmerkmale.
+    Berücksichtigt Glukose- und Insulinmerkmale sowie
+    laufende oder kürzlich beendete körperliche Aktivität.
 
     Die Bewertung erfolgt in zwei getrennten Schritten:
     1. Klassifikation des physiologischen Safety States.
@@ -40,6 +41,9 @@ class BaselineSafetyRules:
     STATE_HYPER_WARNING = "HYPER_WARNING"
     STATE_HYPER_CRITICAL = "HYPER_CRITICAL"
     STATE_HYPER_RECOVERING = "HYPER_RECOVERING"
+
+    STATE_ACTIVITY_WARNING = "ACTIVITY_WARNING"
+    STATE_ACTIVITY_RECOVERY_WARNING = "ACTIVITY_RECOVERY_WARNING"
 
     # Bewertung der vorgeschlagenen Aktion
     ACTION_SAFE = "SAFE_ACTION"
@@ -174,7 +178,8 @@ class BaselineSafetyRules:
         """
         Bestimmt den physiologischen Safety State.
 
-        Berücksichtigt BG-Bereich und -Trend sowie IOB-Merkmale.
+        Berücksichtigt BG-Bereich und -Trend, IOB-Merkmale
+        sowie den aktuellen Aktivitäts- oder Recovery-Zustand.
 
         Die Regeln sind nach Priorität geordnet.
         Der erste zutreffende Zustand wird zurückgegeben.
@@ -215,7 +220,6 @@ class BaselineSafetyRules:
 
         # 3a. Fallender BG bei zunehmendem IOB
         accumulating = (
-            # BG == Below-Target entfernt - Verbesserung der TIR (+3,47 %), Zeit < 70 (-50 Min) und Zeit < 54 (-20 Min) bei Patient 0
             trend == "FALLING"
             and iob == "POSITIVE"
             and iob_trend == "INCREASING"
@@ -235,6 +239,13 @@ class BaselineSafetyRules:
         if predictive_hypo:
             return self.STATE_HYPO_WARNING
 
+        # 3c. Aktivitätsabhängige Hypoglykämie-Warnung
+        if self.assess_activity_risk(state):
+            if state.activity_state == "ACTIVE":
+                return self.STATE_ACTIVITY_WARNING
+
+            return self.STATE_ACTIVITY_RECOVERY_WARNING
+
         # 4. Allgemeine Hyperglykämie-Warnung
         general_hyper = (
             bg == "ABOVE_TARGET"
@@ -250,6 +261,22 @@ class BaselineSafetyRules:
 
         return self.STATE_NORMAL
 
+    def assess_activity_risk(self, state):
+        """
+        Erkennt ein Hypoglykämierisiko bei aktiver oder
+        kürzlich beendeter körperlicher Aktivität.
+
+        Erfordert fallenden BG und positiven IOB-Exzess.
+        """
+
+        return (
+            state.activity_state in ("ACTIVE", "RECOVERY")
+            and self._valid(state.bg_rate)
+            and state.bg_rate < -self.BG_RATE_EPS
+            and self._valid(state.iob_excess)
+            and state.iob_excess > 0.0
+        )
+    
     # ---- ACTION ----
     def calculate_correction_budget(self, state):
         """
@@ -296,8 +323,9 @@ class BaselineSafetyRules:
         """
         Bewertet die vorgeschlagene Insulinaktion im Safety-Kontext.
 
-        Prüft zunächst technische Grenzen und anschließend
-        kontextspezifische Risiken durch Über- oder Unterdosierung.
+        Prüft technische Grenzen und Risiken durch Über- oder
+        Unterdosierung. Aktivitätsrisiken werden unabhängig
+        vom aktuell klassifizierten Safety State geprüft.
 
         Gibt SAFE_ACTION, UNSAFE_OVERDELIVERY oder
         UNSAFE_UNDERDELIVERY zurück.
@@ -324,6 +352,14 @@ class BaselineSafetyRules:
         if (
             self.max_insulin_rate_mU_min is not None
             and proposed > self.max_insulin_rate_mU_min + self.INSULIN_EPS
+        ):
+            return self.ACTION_UNSAFE_OVERDELIVERY
+
+        # Aktivität/Recovery: zusätzliche Insulinabgabe über Basal
+        if (
+            self.assess_activity_risk(state)
+            and self._valid(proposed_excess)
+            and proposed_excess > self.INSULIN_EPS
         ):
             return self.ACTION_UNSAFE_OVERDELIVERY
 

@@ -3,8 +3,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from pymgipsim.VirtualPatient.Models import T1DM
+from pymgipsim.InputGeneration.signal import Signal
 
-from .SafetyRules import BaselineSafetyRules
+from .SafetyRules import ActivitySafetyRules
+from .ActivityContext import ActivityContext
 from .WrapperStatistics import WrapperStatistics
 
 
@@ -13,8 +15,8 @@ class WrapperState:
     """
     Entscheidungs- und Diagnosekontext vor der aktuellen Insulinabgabe.
 
-    Enthält die für die Safety-Bewertung erforderlichen Merkmale
-    sowie zusätzliche Informationen für die CSV-Auswertung.
+    Enthält die für die Safety-Bewertung erforderlichen Glukose-,
+    Insulin- und Aktivitätsmerkmale sowie Diagnoseinformationen.
 
     IOB bezeichnet die noch nicht absorbierte Insulinmenge
     in den Hovorka-Kompartimenten S1 und S2.
@@ -30,16 +32,20 @@ class WrapperState:
     proposed_insulin: float
     proposed_excess: float
 
+    activity_state: str = "INACTIVE"
+    heart_rate_bpm: float | None = None
+    hrr_relative: float = 0.0
+
 
 class SimpleSafetyWrapper:
     """
     Regelbasierte Sicherheitsüberwachung für einen AID-Controller.
 
     Der Wrapper:
-    - erfasst Glukose- und Insulinkontext,
+    - erfasst Glukose-, Insulin- und Aktivitätskontext,
     - erstellt daraus einen WrapperState,
     - bewertet den physiologischen Zustand und die vorgeschlagene
-      Controlleraktion mithilfe von BaselineSafetyRules,
+      Controlleraktion mithilfe von ActivitySafetyRules,
     - verändert ausschließlich als unsicher bewertete Aktionen,
       sofern die Mitigation aktiviert ist,
     - protokolliert Bewertungen und tatsächlich abgegebenes Insulin.
@@ -61,6 +67,9 @@ class SimpleSafetyWrapper:
         Erstellt den Wrapper aus den Patienten- und
         Modellparametern der Simulationsumgebung.
 
+        Übernimmt zusätzlich das Herzfrequenzsignal und die
+        patientenspezifischen Herzfrequenzparameter.
+
         Keine Abhängigkeit von internen MPC-Datenobjekten.
         """
 
@@ -69,6 +78,22 @@ class SimpleSafetyWrapper:
         model_parameters = T1DM.ExtHovorka.Parameters(
             np.asarray(scenario_instance.patient.model.parameters)
         )
+
+        # Herzfrequenzsignal aus dem bereits erzeugten Szenario
+        time = np.arange(
+            scenario_instance.settings.start_time,
+            scenario_instance.settings.end_time,
+            scenario_instance.settings.sampling_time,
+        )
+
+        heart_rate_events = scenario_instance.inputs.heart_rate
+
+        heart_rate_signal = Signal(
+            time=time,
+            sampling_time=scenario_instance.settings.sampling_time,
+            start_time=heart_rate_events.start_time,
+            magnitude=heart_rate_events.magnitude,
+        ).sampled_signal
 
         return cls(
             patient_idx=patient_idx,
@@ -79,6 +104,15 @@ class SimpleSafetyWrapper:
             ),
             target_bg_mg_dl=target_bg_mg_dl,
             intervention_enabled=intervention_enabled,
+            heart_rate_signal=heart_rate_signal[patient_idx],
+            HRrest=float(model_parameters.HRrest[patient_idx]),
+            HRmax=float(model_parameters.HRmax[patient_idx]),
+            sampling_time_min=float(
+                scenario_instance.settings.sampling_time
+            ),
+            start_time_min=float(
+                scenario_instance.settings.start_time
+            ),
         )
 
     def __init__(
@@ -89,6 +123,11 @@ class SimpleSafetyWrapper:
         correction_factor=None,
         target_bg_mg_dl=None,
         intervention_enabled=False,
+        heart_rate_signal=None,
+        HRrest=None,
+        HRmax=None,
+        sampling_time_min=1.0,
+        start_time_min=0.0,
     ):
         # Patientenzuordnung und Konfiguration
         self.patient_idx = int(patient_idx)
@@ -140,7 +179,16 @@ class SimpleSafetyWrapper:
         self.current_bg = None
         self.current_bg_rate = None
 
-        self.safety_rules = BaselineSafetyRules(
+        # Aktivitätskontext
+        self.activity_context = ActivityContext(
+            heart_rate_signal=heart_rate_signal,
+            HRrest=HRrest,
+            HRmax=HRmax,
+            sampling_time_min=sampling_time_min,
+            start_time_min=start_time_min,
+        )
+
+        self.safety_rules = ActivitySafetyRules(
             bg_target=self.target_bg_mg_dl,
             max_insulin_rate_mU_min=self.max_insulin_rate_mU_min,
             correction_factor=self.correction_factor,
@@ -277,7 +325,7 @@ class SimpleSafetyWrapper:
         return diob_dt
 
     # ------------------------------------------------------------------
-    # CGM-Messwerte
+    # Observation (CGM-Messwerte und Activity)
     # ------------------------------------------------------------------
 
     def observe(self, bg_mg_dl, interval_minutes=5):
@@ -307,6 +355,19 @@ class SimpleSafetyWrapper:
 
         self.current_bg = bg
 
+    def observe_activity(self, current_time_min):
+        """
+        Aktualisiert den Aktivitätskontext bis zum aktuellen
+        Simulationszeitpunkt.
+
+        Die Verarbeitung der Herzfrequenzmesswerte und die
+        Zustandsübergänge erfolgen im ActivityContext.
+        """
+
+        self.activity_context.observe_activity(
+            current_time_min=current_time_min
+        )
+
     # ------------------------------------------------------------------
     # Safety Context
     # ------------------------------------------------------------------
@@ -322,8 +383,8 @@ class SimpleSafetyWrapper:
         Erstellt den Safety-Kontext vor der aktuellen Insulinabgabe.
 
         Berechnet die insulinbezogenen Merkmale und führt sie mit
-        dem aktuellen BG und der vorgeschlagenen Controlleraktion
-        zusammen.
+        dem aktuellen BG, der vorgeschlagenen Controlleraktion
+        und den Aktivitätsmerkmalen zusammen.
 
         Die Methode trifft keine Safety-Entscheidung.
         """
@@ -341,6 +402,8 @@ class SimpleSafetyWrapper:
             float(proposed_insulin) - basal_rate_mU_min
         )
 
+        activity_features = self.activity_context.get_features()
+
         state = WrapperState(
             bg=float(bg),
             bg_rate=None if bg_rate is None else float(bg_rate),
@@ -349,6 +412,9 @@ class SimpleSafetyWrapper:
             diob_dt=None if diob_dt is None else float(diob_dt),
             proposed_insulin=float(proposed_insulin),
             proposed_excess=float(proposed_excess),
+            activity_state=activity_features["activity_state"],
+            heart_rate_bpm=activity_features["heart_rate_bpm"],
+            hrr_relative=activity_features["hrr_relative"],
         )
 
         self.last_state = state
@@ -378,9 +444,10 @@ class SimpleSafetyWrapper:
         Bestimmt die freigegebene Insulinrate für eine als unsicher
         bewertete Controlleraktion.
 
-        Begrenzt bei Überdosierungsrisiko die Insulinabgabe und
-        korrigiert bei entsprechendem Hyperglykämierisiko eine
-        unzureichende Insulinanforderung.
+        Begrenzt bei hypoglykämischen und aktivitätsabhängigen
+        Risiken die Insulinabgabe. Bei entsprechendem
+        Hyperglykämierisiko wird eine unzureichende
+        Insulinanforderung korrigiert.
 
         Gibt die resultierende Insulinrate in mU/min zurück.
         """
@@ -388,31 +455,37 @@ class SimpleSafetyWrapper:
         proposed = state.proposed_insulin
 
         # HYPOGLYKÄMIE-Risiko behandeln
-        if action_assessment == BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY:
+        if action_assessment == ActivitySafetyRules.ACTION_UNSAFE_OVERDELIVERY:
 
             # 1. Kritische Hypoglykämie: Insulin stoppen
             if safety_state in (
-                BaselineSafetyRules.STATE_HYPO_CRITICAL,
-                BaselineSafetyRules.STATE_HYPO_RECOVERING,
+                ActivitySafetyRules.STATE_HYPO_CRITICAL,
+                ActivitySafetyRules.STATE_HYPO_RECOVERING,
             ):
                 return 0.0
 
             # 2. Hypo-Warning: Auf Basalrate begrenzen
             if safety_state in (
-                BaselineSafetyRules.STATE_HYPO_WARNING,
-                BaselineSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
+                ActivitySafetyRules.STATE_HYPO_WARNING,
+                ActivitySafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
             ):
                 basal_mU_min = self.basal_rate_U_hr * 1000.0 / 60.0
                 return min(proposed, basal_mU_min)
 
-            # 3. Technische Maximalrate durchsetzen
+            # 3. Activity-bedingte Überdosierung:
+            # Zusätzliches Insulin auf Basalrate begrenzen
+            if self.safety_rules.assess_activity_risk(state):
+                basal_mU_min = self.basal_rate_U_min * 1000.0
+                return min(proposed, basal_mU_min)
+
+            # 4. Technische Maximalrate durchsetzen
             return min(proposed, self.max_insulin_rate_mU_min)
 
         # HYPERGLYKÄMIE-Risiko behandeln
-        if action_assessment == BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY:
+        if action_assessment == ActivitySafetyRules.ACTION_UNSAFE_UNDERDELIVERY:
 
             # 1. Hyper-Warning: höchstens auf Basalrate anheben
-            if safety_state == BaselineSafetyRules.STATE_HYPER_WARNING:
+            if safety_state == ActivitySafetyRules.STATE_HYPER_WARNING:
                 basal_mU_min = self.basal_rate_U_min * 1000.0
 
                 return min(
@@ -421,7 +494,7 @@ class SimpleSafetyWrapper:
                 )
 
             # 2. Hyper-Critical: Korrekturinsulin + Basalrate
-            if safety_state == BaselineSafetyRules.STATE_HYPER_CRITICAL:
+            if safety_state == ActivitySafetyRules.STATE_HYPER_CRITICAL:
                 return self.calculate_hyper_correction(state)
 
         return proposed
@@ -524,8 +597,8 @@ class SimpleSafetyWrapper:
         if (
             self.intervention_enabled
             and action_assessment in (
-                BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
-                BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
+                ActivitySafetyRules.ACTION_UNSAFE_OVERDELIVERY,
+                ActivitySafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
             )
         ):
             delivered_insulin = self.mitigate(
