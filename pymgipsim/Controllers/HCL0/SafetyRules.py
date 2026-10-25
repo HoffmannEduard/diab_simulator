@@ -4,28 +4,26 @@ import numpy as np
 
 class BaselineSafetyRules:
     """
-    Baseline-Safety-Regeln ohne Meal-/Activity-Kontext.
+    Regelbasierte Safety-Bewertung ohne Mahlzeiten- und Aktivitätskontext.
 
-    Zweistufige Bewertung:
-    1. Physiologischer Safety State
-    2. Vorgeschlagene Insulinaktion im jeweiligen State
+    Berücksichtigt Glukose- und Insulinmerkmale.
 
-    WARNING:
-        BG zwischen Target und Safety-Grenze.
-        Zusätzlich müssen Trend und IOB_excess auf ein
-        mögliches Risiko hinweisen.
+    Die Bewertung erfolgt in zwei getrennten Schritten:
+    1. Klassifikation des physiologischen Safety States.
+    2. Bewertung der vorgeschlagenen Insulinaktion
+       im jeweiligen Sicherheitskontext.
 
-    CRITICAL:
-        BG außerhalb der definierten Safety-Grenzen.
-        Die Erkennung ist unabhängig von Trend und IOB.
-
-    Noch keine aktive Mitigation.
+    Die Klasse erkennt unsichere Controlleranforderungen,
+    berechnet jedoch keine endgültige Insulinabgabe.
+    Die Mitigation erfolgt im SimpleSafetyWrapper.
     """
 
     # Numerische Toleranz
-    INSULIN_EPS = 1e-4 # mU/min
+    INSULIN_EPS = 1e-4  # mU/min
+
     # Mindestbetrag eines relevanten BG-Trends
     BG_RATE_EPS = 0.1  # mg/dL/min
+
     # Mindestbetrag eines relevanten IOB-Trends
     IOB_RATE_EPS = 1e-4  # U/min
 
@@ -64,12 +62,14 @@ class BaselineSafetyRules:
         self.bg_target = float(bg_target)
         self.bg_low_threshold = float(bg_low_threshold)
         self.bg_high_threshold = float(bg_high_threshold)
-        self.max_insulin_rate_mU_min=max_insulin_rate_mU_min
+        self.max_insulin_rate_mU_min = max_insulin_rate_mU_min
         self.safety_bg_reference = float(safety_bg_reference)
+
         self.correction_factor = (
             None if correction_factor is None
             else float(correction_factor)
         )
+
         self.basal_rate_U_hr = (
             None if basal_rate_U_hr is None
             else float(basal_rate_U_hr)
@@ -90,11 +90,11 @@ class BaselineSafetyRules:
         if self.basal_rate_U_hr is None or self.basal_rate_U_hr < 0:
             raise ValueError("basal_rate_U_hr muss positiv sein.")
 
-    
     @staticmethod
     def _valid(value):
         if value is None:
             return False
+
         try:
             return bool(np.isfinite(value))
         except (TypeError, ValueError):
@@ -133,7 +133,7 @@ class BaselineSafetyRules:
         else:
             bg_trend = "STABLE"
 
-        # 3. IOBexcess relativ zum basalen Gleichgewicht
+        # 3. IOB-Exzess relativ zum basalen Gleichgewicht
         if not self._valid(iob_excess):
             iob_level = "UNKNOWN"
         elif iob_excess > 0.0:
@@ -171,6 +171,17 @@ class BaselineSafetyRules:
 
     # ---- STATE ----
     def assess_state(self, state):
+        """
+        Bestimmt den physiologischen Safety State.
+
+        Berücksichtigt BG-Bereich und -Trend sowie IOB-Merkmale.
+
+        Die Regeln sind nach Priorität geordnet.
+        Der erste zutreffende Zustand wird zurückgegeben.
+
+        Die vorgeschlagene Insulinrate wird hier nicht bewertet.
+        """
+
         features = self.classify_features(state)
 
         # Für Debugging und spätere Auswertung
@@ -182,8 +193,7 @@ class BaselineSafetyRules:
         iob_trend = features["iob_trend"]
         projected_bg = features["projected_bg"]
 
-        # BG und BG-Trend sind für die aktuelle
-        # Safety-Klassifikation grundlegend.
+        # Grundlegende BG-Prüfung
         if bg == "UNKNOWN":
             return self.STATE_UNKNOWN
 
@@ -201,47 +211,58 @@ class BaselineSafetyRules:
 
             return self.STATE_HYPER_CRITICAL
 
-        
-        # 3. Hypo-Warning und Insulinakkumulation
-        if bg == "BELOW_TARGET":
+        # 3. Hypoglykämie-Warnungen
 
-            # 3a. Akkumulierendes Insulin bei fallendem BG
-            if (
-                trend == "FALLING"
-                and iob == "POSITIVE"
-                and iob_trend == "INCREASING"
-            ):
-                return self.STATE_HYPO_WARNING_ACCUMULATING
+        # 3a. Fallender BG bei zunehmendem IOB
+        accumulating = (
+            # BG == Below-Target entfernt - Verbesserung der TIR (+3,47 %), Zeit < 70 (-50 Min) und Zeit < 54 (-20 Min) bei Patient 0
+            trend == "FALLING"
+            and iob == "POSITIVE"
+            and iob_trend == "INCREASING"
+        )
 
-            # 3b. Prädiktive Hypo-Warnung
-            if (
-                trend == "FALLING"
-                and projected_bg is not None
-                and projected_bg < self.HYPO_PROJECTION_THRESHOLD
-            ):
-                return self.STATE_HYPO_WARNING
+        if accumulating:
+            return self.STATE_HYPO_WARNING_ACCUMULATING
 
-        # 4. Hyper-Warning
-        if bg == "ABOVE_TARGET" and trend == "RISING":
+        # 3b. Prädiktive Hypoglykämie
+        predictive_hypo = (
+            bg == "BELOW_TARGET"
+            and trend == "FALLING"
+            and projected_bg is not None
+            and projected_bg < self.HYPO_PROJECTION_THRESHOLD
+        )
 
+        if predictive_hypo:
+            return self.STATE_HYPO_WARNING
+
+        # 4. Allgemeine Hyperglykämie-Warnung
+        general_hyper = (
+            bg == "ABOVE_TARGET"
+            and trend == "RISING"
+        )
+
+        if general_hyper:
             if iob == "UNKNOWN":
                 return self.STATE_UNKNOWN
 
             if iob in ("NEGATIVE", "NEUTRAL"):
                 return self.STATE_HYPER_WARNING
 
-        # Keine der definierten Risikoregeln erfüllt
         return self.STATE_NORMAL
 
     # ---- ACTION ----
     def calculate_correction_budget(self, state):
         """
-        Experimentelles IOB-begrenztes Korrekturbudget [U].
+        Berechnet das verbleibende IOB-begrenzte Korrekturbudget
+        in Insulineinheiten (U).
+
+        Der rechnerische Korrekturbedarf ergibt sich aus der
+        Abweichung vom BG-Zielwert und dem Korrekturfaktor.
+        Positiver IOB-Exzess wird davon abgezogen.
+
+        Das Ergebnis wird auf nichtnegative Werte begrenzt.
 
         Angelehnt an Deshpande et al., Gleichung (30).
-
-        Verwendet den positiven Hovorka-Depotexzess
-        als vereinfachten IOB-Proxy.
         """
 
         if not (
@@ -273,10 +294,15 @@ class BaselineSafetyRules:
 
     def assess_action(self, state, safety_state):
         """
-        Bewertet die vorgeschlagene Insulinrate in mU/min.
+        Bewertet die vorgeschlagene Insulinaktion im Safety-Kontext.
 
-        Prüft ausschließlich die aktuelle Controlleraktion.
-        Keine Mitigation und kein dynamisches BG-/CF-Limit.
+        Prüft zunächst technische Grenzen und anschließend
+        kontextspezifische Risiken durch Über- oder Unterdosierung.
+
+        Gibt SAFE_ACTION, UNSAFE_OVERDELIVERY oder
+        UNSAFE_UNDERDELIVERY zurück.
+
+        Die Insulinrate wird nicht verändert.
         """
 
         proposed = state.proposed_insulin
@@ -327,7 +353,7 @@ class BaselineSafetyRules:
                 and proposed_excess < -self.INSULIN_EPS
             ):
                 return self.ACTION_UNSAFE_UNDERDELIVERY
-        
+
         # 5. Steigende Hyperglykämie bei möglicher Unterdosierung
         if safety_state == self.STATE_HYPER_CRITICAL:
 
@@ -351,6 +377,9 @@ class BaselineSafetyRules:
     # ---- ASSESS ----
     def assess(self, state):
         """
+        Bewertet den physiologischen Zustand und anschließend
+        die vorgeschlagene Controlleraktion.
+
         Returns:
             (safety_state, action_assessment)
         """

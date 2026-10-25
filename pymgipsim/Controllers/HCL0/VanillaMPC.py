@@ -446,8 +446,8 @@ class VanillaMPC:
 
         self.update_linear_model()
         basal, bolus = self.mpc_execute()
-        self.pw_data_object.push_basal(basal)
-        self.pw_data_object.push_bolus(bolus)
+        # self.pw_data_object.push_basal(basal)
+        # self.pw_data_object.push_bolus(bolus)
         # insulin = MPC_Controller_01.get_insulin_input_mU_min(basal, bolus)
         insulin_rate = UnitConversion.insulin.Uhr_to_mUmin(basal)+UnitConversion.insulin.U_to_mU(bolus)/self.T
 
@@ -482,6 +482,22 @@ class VanillaMPC:
             insulin_rate_mU_min=insulin_rate,
             interval_minutes=self.T
         )
+
+        # Tatsächlich abgegebene Insulinrate an MPC zurückführen
+        basal_rate_mU_min = self.demographic_info.get_basal_rate_mU_min()
+
+        if insulin_rate <= basal_rate_mU_min:
+            delivered_basal = insulin_rate * 60.0 / 1000.0
+            delivered_bolus = 0.0
+        else:
+            delivered_basal = self.demographic_info.get_basal_rate()
+            delivered_bolus = (
+                (insulin_rate - basal_rate_mU_min)
+                * self.T / 1000.0
+            )
+
+        self.pw_data_object.push_basal(delivered_basal)
+        self.pw_data_object.push_bolus(delivered_bolus)
 
         inputs[patient_idx,3,sample:sample+self.T] = insulin_rate
         return
