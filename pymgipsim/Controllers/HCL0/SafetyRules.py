@@ -1,25 +1,21 @@
-
 import numpy as np
 
 
 class CombinedSafetyRules:
     """
-    Meal-Safety-Regeln ohne Activity-Kontext.
+    Regelbasierte Safety-Bewertung für einen AID-Controller.
 
-    Zweistufige Bewertung:
-    1. Physiologischer Safety State
-    2. Vorgeschlagene Insulinaktion im jeweiligen State
+    Berücksichtigt Glukose- und Insulinmerkmale sowie
+    Mahlzeiten- und Aktivitätskontext.
 
-    WARNING:
-        BG zwischen Target und Safety-Grenze.
-        Zusätzlich müssen Trend und IOB_excess auf ein
-        mögliches Risiko hinweisen.
+    Die Bewertung erfolgt in zwei getrennten Schritten:
+    1. Klassifikation des physiologischen Safety States.
+    2. Bewertung der vorgeschlagenen Insulinaktion
+    im jeweiligen Sicherheitskontext.
 
-    CRITICAL:
-        BG außerhalb der definierten Safety-Grenzen.
-        Die Erkennung ist unabhängig von Trend und IOB.
-
-    Noch keine aktive Mitigation.
+    Die Klasse erkennt unsichere Controlleranforderungen,
+    berechnet jedoch keine endgültige Insulinabgabe.
+    Die Mitigation erfolgt im SimpleSafetyWrapper.
     """
 
     # Numerische Toleranz
@@ -176,6 +172,17 @@ class CombinedSafetyRules:
     # ---- STATE ----
     def assess_state(self, state):
         features = self.classify_features(state)
+        """
+        Bestimmt den physiologischen Safety State.
+
+        Berücksichtigt BG-Bereich und -Trend, IOB-Merkmale,
+        Glukoseabsorption sowie körperliche Aktivität.
+
+        Die Regeln sind nach Priorität geordnet.
+        Der erste zutreffende Zustand wird zurückgegeben.
+
+        Die vorgeschlagene Insulinrate wird hier nicht bewertet.
+        """
 
         # Für Debugging und spätere Auswertung
         self.last_features = features.copy()
@@ -186,8 +193,7 @@ class CombinedSafetyRules:
         iob_trend = features["iob_trend"]
         projected_bg = features["projected_bg"]
 
-        # BG und BG-Trend sind für die aktuelle
-        # Safety-Klassifikation grundlegend.
+        # Grundlegende BG-Prüfung
         if bg == "UNKNOWN":
             return self.STATE_UNKNOWN
 
@@ -205,35 +211,35 @@ class CombinedSafetyRules:
 
             return self.STATE_HYPER_CRITICAL
 
-        
-        # 3. Hypo-Warning und Insulinakkumulation
-        # 3a. Akkumulationswarnung
+        # 3. Hypoglykämie-Warnungen
+        # 3a. Fallender BG bei zunehmendem IOB
         accumulating = (
             trend == "FALLING"
             and iob == "POSITIVE"
             and iob_trend == "INCREASING"
         )
-
         if accumulating:
             return self.STATE_HYPO_WARNING_ACCUMULATING
 
-        # 3b. Prädiktive Hypo-Warnung
-        if bg == "BELOW_TARGET":
-            if (
-                trend == "FALLING"
-                and projected_bg is not None
-                and projected_bg < self.HYPO_PROJECTION_THRESHOLD
-            ):
-                return self.STATE_HYPO_WARNING
+        # 3b. Prädiktive Hypoglykämie
+        predictive_hypo = (
+            bg == "BELOW_TARGET"
+            and trend == "FALLING"
+            and projected_bg is not None
+            and projected_bg < self.HYPO_PROJECTION_THRESHOLD
+        )
+        if predictive_hypo:
+            return self.STATE_HYPO_WARNING
 
-        # 3c. Aktivitätsabhängige Hypo-Warnung
-        if self.assess_activity_risk(state):
+        # 3c. Aktivitätsabhängige Hypoglykämie-Warnung
+        activity_risk = self.assess_activity_risk(state)
+        if activity_risk:
             if state.activity_state == "ACTIVE":
                 return self.STATE_ACTIVITY_WARNING
 
             return self.STATE_ACTIVITY_RECOVERY_WARNING
 
-        # 4. Mahlzeitenabhängige Hyper-Warnung
+        # 4. Mahlzeitenabhängige Hyperglykämie-Warnung
         # Hat Vorrang vor der allgemeinen Hyper-Warnung.
         meal_hyper = (
             bg == "ABOVE_TARGET"
@@ -244,14 +250,16 @@ class CombinedSafetyRules:
             and self._valid(state.d_glucose_appearance_dt_mmol_min2)
             and state.d_glucose_appearance_dt_mmol_min2 > 0.0
         )
-
         if meal_hyper:
             return self.STATE_HYPER_WARNING_MEAL
 
-        # 5. Allgemeine Hyper-Warnung
-        # Bleibt unabhängig vom Mahlzeitenkontext erhalten.
-        if bg == "ABOVE_TARGET" and trend == "RISING":
+        # 5. Allgemeine Hyperglykämie-Warnung
+        general_hyper = (
+            bg == "ABOVE_TARGET"
+            and trend == "RISING"
+        )
 
+        if general_hyper:
             if iob == "UNKNOWN":
                 return self.STATE_UNKNOWN
 
@@ -260,16 +268,57 @@ class CombinedSafetyRules:
 
         return self.STATE_NORMAL
 
+    def assess_meal_budget_risk(self, state):
+        """
+        Erkennt ein Überdosierungsrisiko bei überschrittenem
+        Mahlzeiten-Insulinbudget.
+
+        Ein Risiko liegt vor, wenn das Budget überschritten ist,
+        der BG relevant fällt und positiver IOB-Exzess vorliegt.
+
+        Die Methode bewertet den Kontext, ohne selbst
+        die Insulinrate zu verändern.
+        """
+
+        return (
+            bool(state.meal_budget_exceeded)
+            and self._valid(state.bg_rate)
+            and state.bg_rate < -self.BG_RATE_EPS
+            and self._valid(state.iob_excess)
+            and state.iob_excess > 0.0
+        )
+
+    def assess_activity_risk(self, state):
+        """
+        Erkennt ein zusätzliches Hypoglykämierisiko während
+        oder nach körperlicher Aktivität.
+
+        Voraussetzungen sind ein aktiver Activity- oder
+        Recovery-Kontext, ein fallender BG und ein positiver
+        IOB-Exzess.
+
+        Die Methode trifft keine Entscheidung über die
+        abzugebende Insulinrate.
+        """
+        return (
+            state.activity_state in ("ACTIVE", "RECOVERY")
+            and self._valid(state.bg_rate)
+            and state.bg_rate < -self.BG_RATE_EPS
+            and self._valid(state.iob_excess)
+            and state.iob_excess > 0.0
+        )
 
     # ---- ACTION ----
     def calculate_correction_budget(self, state):
         """
-        Experimentelles IOB-begrenztes Korrekturbudget [U].
+        Berechnet das verbleibende IOB-begrenzte Korrekturbudget
+        in Insulineinheiten (U).
 
-        Angelehnt an Deshpande et al., Gleichung (30).
+        Der rechnerische Korrekturbedarf ergibt sich aus der
+        Abweichung vom BG-Zielwert und dem Korrekturfaktor.
+        Positiver IOB-Exzess wird davon abgezogen.
 
-        Verwendet den positiven Hovorka-Depotexzess
-        als vereinfachten IOB-Proxy.
+        Das Ergebnis wird auf nichtnegative Werte begrenzt.
         """
 
         if not (
@@ -299,36 +348,21 @@ class CombinedSafetyRules:
             0.0,
         )
 
-    def assess_meal_budget_risk(self, state):
-        """Budgetüberschreitung bei gleichzeitigem Hypoglykämierisiko."""
-
-        return (
-            bool(state.meal_budget_exceeded)
-            and self._valid(state.bg_rate)
-            and state.bg_rate < -self.BG_RATE_EPS
-            and self._valid(state.iob_excess)
-            and state.iob_excess > 0.0
-        )
-
-    def assess_activity_risk(self, state):
-        """
-        Hypoglykaemierisiko bei aktiver oder kuerzlich
-        beendeter Ausdauerbelastung.
-        """
-        return (
-            state.activity_state in ("ACTIVE", "RECOVERY")
-            and self._valid(state.bg_rate)
-            and state.bg_rate < -self.BG_RATE_EPS
-            and self._valid(state.iob_excess)
-            and state.iob_excess > 0.0
-        )
-
     def assess_action(self, state, safety_state):
         """
-        Bewertet die vorgeschlagene Insulinrate in mU/min.
+        Bewertet die vorgeschlagene Insulinaktion im Safety-Kontext.
 
-        Prüft ausschließlich die aktuelle Controlleraktion.
-        Keine Mitigation und kein dynamisches BG-/CF-Limit.
+        Prüft zunächst technische Grenzen und anschließend
+        kontextspezifische Risiken durch Über- oder Unterdosierung.
+
+        Die Bewertung berücksichtigt sowohl den Safety State
+        als auch unmittelbar erkennbare Mahlzeiten- und
+        Aktivitätsrisiken.
+
+        Gibt SAFE_ACTION, UNSAFE_OVERDELIVERY oder
+        UNSAFE_UNDERDELIVERY zurück.
+
+        Die Insulinrate wird nicht verändert.
         """
 
         proposed = state.proposed_insulin

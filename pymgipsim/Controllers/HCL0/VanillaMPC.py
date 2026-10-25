@@ -47,13 +47,13 @@ class VanillaMPC:
         # =====================================================
         # CUSTOM: Fault Injector
         # =====================================================
-        self.fault_injection_enabled = True
+        self.fault_injection_enabled = False
         # Fault-Typen: OVERRIDE: feste Insulinrate; ADDITIVE: zusätzliche Insulinrate; SHUTDOWN: keine Insulinabgabe
         self.fault_injector = FaultInjector(
-            fault_type="SHUTDOWN",
-            start_sample=300,
-            end_sample=500,
-            #fault_rate=40.0
+            fault_type="ADDITIVE",
+            start_sample=600,
+            end_sample=800,
+            fault_rate=50.0
         )
 
         # =====================================================

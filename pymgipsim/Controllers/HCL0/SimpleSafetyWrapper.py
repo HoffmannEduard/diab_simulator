@@ -13,9 +13,12 @@ from pymgipsim.InputGeneration.signal import Signal
 @dataclass
 class WrapperState:
     """
-    Safety Context vor der aktuellen Insulinabgabe.
+    Entscheidungs- und Diagnosekontext vor der aktuellen Insulinabgabe.
 
-    IOB bezeichnet hier die noch nicht absorbierte Insulinmenge
+    Enthält die für die Safety-Bewertung erforderlichen Merkmale
+    sowie zusätzliche Informationen für die CSV-Auswertung.
+
+    IOB bezeichnet die noch nicht absorbierte Insulinmenge
     in den Hovorka-Kompartimenten S1 und S2.
     """
 
@@ -30,29 +33,30 @@ class WrapperState:
     proposed_excess: float
 
     meal_events: tuple = ()
-    gut_glucose_mmol: float = 0.0
     glucose_appearance_mmol_min: float = 0.0
     d_glucose_appearance_dt_mmol_min2: float | None = None
     meal_budget_remaining_U: float = 0.0
-    proposed_extra_U: float = 0.0
-    meal_budget_shortfall_U: float = 0.0
     meal_budget_exceeded: bool = False
 
     activity_state: str = "INACTIVE"
     heart_rate_bpm: float | None = None
     hrr_relative: float = 0.0
-    minutes_since_activity_end: float | None = None
 
 
 class SimpleSafetyWrapper:
     """
-    Runtime-Safety-Wrapper für einen AID-Controller.
+    Regelbasierte Sicherheitsüberwachung für einen AID-Controller.
 
     Der Wrapper:
-    - bildet den Safety Context,
-    - bewertet den Controller-Vorschlag über BaselineSafetyRules,
-    - protokolliert UNSAFE-Fälle,
+    - erfasst Glukose-, Insulin-, Mahlzeiten- und Aktivitätskontext,
+    - erstellt daraus einen WrapperState,
+    - bewertet den physiologischen Zustand und die vorgeschlagene
+    Controlleraktion mithilfe von CombinedSafetyRules,
+    - verändert ausschließlich als unsicher bewertete Aktionen,
+    sofern die Mitigation aktiviert ist,
+    - protokolliert Bewertungen und tatsächlich abgegebenes Insulin.
 
+    Die reguläre Insulinregelung bleibt Aufgabe des MPC.
     """
 
     INSULIN_EPS = 1e-4
@@ -157,7 +161,7 @@ class SimpleSafetyWrapper:
         HRmax=None,
         sampling_time_min=1.0,
     ):
-        # CSV-Logging
+        # Patientenzuordnung und Konfiguration
         self.patient_idx = int(patient_idx)
 
         self.correction_factor = correction_factor
@@ -216,7 +220,6 @@ class SimpleSafetyWrapper:
 
         # Eigene CGM-Historie des Wrappers
         self.current_bg = None
-        self.previous_bg = None
         self.current_bg_rate = None
 
         # Mahlzeitenkontext
@@ -228,7 +231,7 @@ class SimpleSafetyWrapper:
             start_time_min=start_time_min,
         )
 
-        # Passive Mahlzeitenbudgetverwaltung
+        # Mahlzeitenbudget zur Erkennung möglicher Überdosierung
         self.meal_budget = MealInsulinBudget(
             carb_insulin_ratio=self.carb_insulin_ratio,
             horizon_min=240.0,
@@ -257,7 +260,6 @@ class SimpleSafetyWrapper:
         self.statistics = WrapperStatistics(
             patient_idx=self.patient_idx,
             safety_rules=self.safety_rules,
-            meal_context=self.meal_context,
         )
         # Kompatibilität mit bestehenden Zugriffen auf Wrapper-Attribute
         self.stats = self.statistics.stats
@@ -317,10 +319,15 @@ class SimpleSafetyWrapper:
         interval_minutes=5,
     ):
         """
-        Übernimmt die tatsächlich abgegebene Insulinrate in das
-        interne IOB-Modell.
+        Erfasst die tatsächlich abgegebene Insulinrate nach der
+        Safety-Bewertung.
 
-        Muss nach evaluate() aufgerufen werden.
+        Aktualisiert die subkutanen Insulinkompartimente S1 und S2,
+        berücksichtigt die Insulinabgabe im Mahlzeitenbudget und
+        ergänzt den entsprechenden CSV-Eintrag.
+
+        Muss nach evaluate() mit der freigegebenen Insulinrate
+        aufgerufen werden.
         """
 
         self.update_insulin_compartments(
@@ -456,7 +463,6 @@ class SimpleSafetyWrapper:
                 bg - self.current_bg
             ) / dt
 
-        self.previous_bg = self.current_bg
         self.current_bg = bg
 
     def observe_meals(self, current_time_min):
@@ -487,7 +493,13 @@ class SimpleSafetyWrapper:
         interval_minutes=5,
     ):
         """
-        Erstellt den Safety Context vor der aktuellen Insulinabgabe.
+        Erstellt den aktuellen Safety-Kontext vor der Insulinabgabe.
+
+        Berechnet die insulinbezogenen Merkmale und führt sie mit
+        den bereits aktualisierten Mahlzeiten- und Aktivitätsmerkmalen
+        sowie der vorgeschlagenen Controlleraktion zusammen.
+
+        Die Methode trifft keine Safety-Entscheidung.
         """
 
         iob = self.estimate_iob()
@@ -531,17 +543,23 @@ class SimpleSafetyWrapper:
             iob=float(iob),
             iob_excess=float(iob_excess),
             diob_dt=None if diob_dt is None else float(diob_dt),
+
             proposed_insulin=float(proposed_insulin),
             proposed_excess=float(proposed_excess),
+
             meal_events=self.meal_context.get_context(),
-            gut_glucose_mmol=absorption["gut_glucose_mmol"],
             glucose_appearance_mmol_min=glucose_appearance,
             d_glucose_appearance_dt_mmol_min2=(
                 d_glucose_appearance_dt
             ),
-            **budget_snapshot,
-            **activity_features,
+            meal_budget_remaining_U=budget_snapshot["meal_budget_remaining_U"],
+            meal_budget_exceeded=budget_snapshot["meal_budget_exceeded"],
+
+            activity_state=activity_features["activity_state"],
+            heart_rate_bpm=activity_features["heart_rate_bpm"],
+            hrr_relative=activity_features["hrr_relative"],
         )
+
 
         self.last_state = state
 
@@ -566,6 +584,16 @@ class SimpleSafetyWrapper:
     # ------------------------------------------------------------------
 
     def mitigate(self, state, safety_state, action_assessment):
+        """
+        Bestimmt die freigegebene Insulinrate für eine als unsicher
+        bewertete Controlleraktion.
+
+        Begrenzt bei Überdosierungsrisiko die Insulinabgabe und
+        korrigiert bei entsprechendem Hyperglykämierisiko eine
+        unzureichende Insulinanforderung.
+
+        Gibt die resultierende Insulinrate in mU/min zurück.
+        """
         proposed = state.proposed_insulin
 
         # HYPOGLYKÄMIE-Risiko behandeln
@@ -685,10 +713,16 @@ class SimpleSafetyWrapper:
         interval_minutes=5,
     ):
         """
-        Bewertet die vorgeschlagene Insulinaktion anhand
-        des zuvor erfassten Safety Contexts.
+        Bewertet die vorgeschlagene Controlleraktion anhand des
+        zuvor erfassten Safety-Kontexts.
 
-        Die Insulinrate wird derzeit noch nicht verändert.
+        Ermittelt den Safety State und die Action Assessment.
+        Ist die Mitigation aktiviert, werden als unsicher bewertete
+        Insulinanforderungen entsprechend den Safety-Regeln begrenzt
+        oder korrigiert.
+
+        Protokolliert die Entscheidung und gibt die freigegebene
+        Insulinrate in mU/min zurück.
         """
 
         if self.current_bg is None:

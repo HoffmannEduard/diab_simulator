@@ -27,7 +27,6 @@ class WrapperStats:
     time_above_250_count: int = 0
 
     bg_sum: float = 0.0
-    proposed_insulin_sum: float = 0.0
 
     risk_counts: dict[str, int] = field(default_factory=dict)
     action_counts: dict[str, int] = field(default_factory=dict)
@@ -60,10 +59,6 @@ class WrapperStats:
         return self.bg_sum / self.calls if self.calls else 0.0
 
     @property
-    def mean_proposed_insulin(self):
-        return self.proposed_insulin_sum / self.calls if self.calls else 0.0
-
-    @property
     def risk_state_rate(self):
         return self.risk_state_count / self.calls if self.calls else 0.0
 
@@ -73,12 +68,20 @@ class WrapperStats:
 
 
 class WrapperStatistics:
-    """CSV-Protokollierung und Laufzeitstatistik ohne Safety-Entscheidungen."""
+    """
+    Verwaltet die CSV-Protokollierung und Laufzeitstatistik
+    der Safety-Bewertungen.
 
-    def __init__(self, patient_idx, safety_rules, meal_context):
+    Erfasst physiologische Zustände, Aktionsbewertungen,
+    Mitigationen und Glukosemetriken.
+
+    Die Klasse trifft keine eigenständigen Safety- oder
+    Insulindosierungsentscheidungen.
+    """
+
+    def __init__(self, patient_idx, safety_rules):
         self.patient_idx = int(patient_idx)
         self.safety_rules = safety_rules
-        self.meal_context = meal_context
         self.csv_rows = []
         self.stats = WrapperStats()
 
@@ -118,7 +121,16 @@ class WrapperStatistics:
         action_assessment,
         mitigation_applied,
     ):
-        """Protokolliert eine Safety-Bewertung für den CSV-Export."""
+        """
+        Speichert die Safety-Bewertung eines Regelungsschritts.
+
+        Protokolliert den physiologischen Kontext, die
+        Controlleranforderung, den erkannten Safety State,
+        die Aktionsbewertung und den Mitigation-Status.
+
+        Die tatsächlich abgegebene Insulinrate wird nachträglich
+        durch SimpleSafetyWrapper.record_delivery() ergänzt.
+        """
 
         features = self.safety_rules.last_features
         meal_budget_risk = self.safety_rules.assess_meal_budget_risk(state)
@@ -155,9 +167,6 @@ class WrapperStatistics:
                 if state.meal_events else None
             ),
 
-            # Modellierte Kohlenhydratabsorption
-            "gut_glucose_mmol": state.gut_glucose_mmol,
-
             "glucose_appearance_mmol_min": (
                 state.glucose_appearance_mmol_min
             ),
@@ -165,10 +174,8 @@ class WrapperStatistics:
             "d_glucose_appearance_dt_mmol_min2": (
                 state.d_glucose_appearance_dt_mmol_min2
             ),
-            # Mahlzeitenabhängiges Insulinbudget (Shadow Mode)
+            # Mahlzeitenabhängiges Insulinbudget
             "meal_budget_remaining_U": state.meal_budget_remaining_U,
-            "proposed_extra_U": state.proposed_extra_U,
-            "meal_budget_shortfall_U": state.meal_budget_shortfall_U,
             "meal_budget_exceeded": state.meal_budget_exceeded,
             "meal_budget_risk": meal_budget_risk,
 
@@ -176,9 +183,6 @@ class WrapperStatistics:
             "activity_state": state.activity_state,
             "heart_rate_bpm": state.heart_rate_bpm,
             "hrr_relative": state.hrr_relative,
-            "minutes_since_activity_end": (
-                state.minutes_since_activity_end
-            ),
             "activity_risk": (
                 self.safety_rules.assess_activity_risk(state)
             ),
@@ -215,7 +219,6 @@ class WrapperStatistics:
         # Allgemeine Statistik
         stats.calls += 1
         stats.bg_sum += state.bg
-        stats.proposed_insulin_sum += state.proposed_insulin
 
         # Safety State
         if safety_state == CombinedSafetyRules.STATE_NORMAL:

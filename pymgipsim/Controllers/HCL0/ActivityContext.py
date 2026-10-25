@@ -172,7 +172,14 @@ class ActivityContext:
 
     def get_features(self):
         """
-        Liefert ausschliesslich den erkannten Aktivitaetskontext.
+        Gibt den aktuellen Aktivitätskontext und zugehörige
+        Diagnosemerkmale zurück.
+
+        Enthält den erkannten Aktivitätszustand, die Herzfrequenz,
+        die relative Herzfrequenzreserve und gegebenenfalls die
+        Zeit seit Ende der Aktivität.
+
+        Es erfolgt keine Safety- oder Insulindosierungsentscheidung.
         """
         minutes_since_end = None
 
