@@ -1,6 +1,8 @@
+
 from dataclasses import dataclass, field
 import csv
 from pathlib import Path
+
 from .SafetyRules import MealSafetyRules
 
 
@@ -27,7 +29,6 @@ class WrapperStats:
     time_above_250_count: int = 0
 
     bg_sum: float = 0.0
-    proposed_insulin_sum: float = 0.0
 
     risk_counts: dict[str, int] = field(default_factory=dict)
     action_counts: dict[str, int] = field(default_factory=dict)
@@ -60,10 +61,6 @@ class WrapperStats:
         return self.bg_sum / self.calls if self.calls else 0.0
 
     @property
-    def mean_proposed_insulin(self):
-        return self.proposed_insulin_sum / self.calls if self.calls else 0.0
-
-    @property
     def risk_state_rate(self):
         return self.risk_state_count / self.calls if self.calls else 0.0
 
@@ -73,14 +70,24 @@ class WrapperStats:
 
 
 class WrapperStatistics:
-    """CSV-Protokollierung und Laufzeitstatistik ohne Safety-Entscheidungen."""
+    """
+    Verwaltet die CSV-Protokollierung und Laufzeitstatistik
+    der Safety-Bewertungen.
+
+    Erfasst physiologische Zustände, Mahlzeitenmerkmale,
+    Aktionsbewertungen, Mitigationen und Glukosemetriken.
+
+    Die Klasse trifft keine eigenständigen Safety- oder
+    Insulindosierungsentscheidungen.
+    """
 
     def __init__(self, patient_idx, safety_rules, meal_context):
         self.patient_idx = int(patient_idx)
         self.safety_rules = safety_rules
         self.meal_context = meal_context
-        self.csv_rows = []
+
         self.stats = WrapperStats()
+        self.csv_rows = []
 
     def export_csv(self, filepath):
         """Exportiert alle Safety-Bewertungen als CSV."""
@@ -97,18 +104,17 @@ class WrapperStatistics:
         with filepath.open(
             mode="w",
             newline="",
-            encoding="utf-8"
+            encoding="utf-8",
         ) as file:
             writer = csv.DictWriter(
                 file,
-                fieldnames=fieldnames
+                fieldnames=fieldnames,
             )
 
             writer.writeheader()
             writer.writerows(self.csv_rows)
 
         print(f"Safety-CSV gespeichert: {filepath}")
-
 
     def record_csv_row(
         self,
@@ -118,7 +124,16 @@ class WrapperStatistics:
         action_assessment,
         mitigation_applied,
     ):
-        """Protokolliert eine Safety-Bewertung für den CSV-Export."""
+        """
+        Speichert die Safety-Bewertung eines Regelungsschritts.
+
+        Protokolliert den physiologischen Kontext, die
+        Mahlzeitenmerkmale, die Controlleranforderung
+        und die Safety-Entscheidung.
+
+        Die tatsächlich abgegebene Insulinrate wird nachträglich
+        durch SimpleSafetyWrapper.record_delivery() ergänzt.
+        """
 
         features = self.safety_rules.last_features
         meal_budget_risk = self.safety_rules.assess_meal_budget_risk(state)
@@ -156,8 +171,6 @@ class WrapperStatistics:
             ),
 
             # Modellierte Kohlenhydratabsorption
-            "gut_glucose_mmol": state.gut_glucose_mmol,
-
             "glucose_appearance_mmol_min": (
                 state.glucose_appearance_mmol_min
             ),
@@ -165,10 +178,9 @@ class WrapperStatistics:
             "d_glucose_appearance_dt_mmol_min2": (
                 state.d_glucose_appearance_dt_mmol_min2
             ),
+
             # Mahlzeitenabhängiges Insulinbudget (Shadow Mode)
             "meal_budget_remaining_U": state.meal_budget_remaining_U,
-            "proposed_extra_U": state.proposed_extra_U,
-            "meal_budget_shortfall_U": state.meal_budget_shortfall_U,
             "meal_budget_exceeded": state.meal_budget_exceeded,
             "meal_budget_risk": meal_budget_risk,
 
@@ -189,7 +201,6 @@ class WrapperStatistics:
             "action_assessment": action_assessment,
         })
 
-
     def update_stats(
         self,
         state,
@@ -204,7 +215,6 @@ class WrapperStatistics:
         # Allgemeine Statistik
         stats.calls += 1
         stats.bg_sum += state.bg
-        stats.proposed_insulin_sum += state.proposed_insulin
 
         # Safety State
         if safety_state == MealSafetyRules.STATE_NORMAL:
@@ -249,7 +259,6 @@ class WrapperStatistics:
         if state.bg > 250.0:
             stats.time_above_250_count += 1
 
-
     def print_summary(self):
         """Zusammenfassung der Safety-Bewertung."""
 
@@ -272,19 +281,21 @@ class WrapperStatistics:
             MealSafetyRules.STATE_HYPO_CRITICAL,
             MealSafetyRules.STATE_HYPO_RECOVERING,
             MealSafetyRules.STATE_HYPER_WARNING,
-            MealSafetyRules.STATE_HYPER_CRITICAL,
             MealSafetyRules.STATE_HYPER_WARNING_MEAL,
+            MealSafetyRules.STATE_HYPER_CRITICAL,
             MealSafetyRules.STATE_HYPER_RECOVERING,
         ]
 
         for safety_state in states:
             if safety_state == MealSafetyRules.STATE_NORMAL:
                 count = stats.normal_state_count
+
             elif safety_state == MealSafetyRules.STATE_UNKNOWN:
                 count = stats.unknown_state_count
 
             elif safety_state == MealSafetyRules.STATE_UNCLASSIFIED:
                 count = stats.unclassified_state_count
+
             else:
                 count = stats.risk_counts.get(safety_state, 0)
 
@@ -303,22 +314,26 @@ class WrapperStatistics:
             100.0 * risk_count / stats.calls
             if stats.calls else 0.0
         )
-        
+
         print("--------------------------------------------")
         print(
             f"{'TOTAL RISK STATES':<22}"
             f"{risk_count:>6} ({risk_percentage:>6.2f} %)"
         )
+
         print()
         print("--- Action Assessments ---")
+
         actions = [
             MealSafetyRules.ACTION_SAFE,
             MealSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
             MealSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
         ]
+
         for action in actions:
             if action == MealSafetyRules.ACTION_SAFE:
                 count = stats.safe_action_count
+
             else:
                 count = stats.action_counts.get(action, 0)
 
@@ -326,10 +341,12 @@ class WrapperStatistics:
                 100.0 * count / stats.calls
                 if stats.calls else 0.0
             )
+
             print(
                 f"{action:<22}"
                 f"{count:>6} ({percentage:>6.2f} %)"
             )
+
         print()
         print("--- Mitigation ---")
         print(f"Mitigation Count:           {stats.mitigation_count}")
@@ -344,8 +361,7 @@ class WrapperStatistics:
         print(f"Time above 250 mg/dL:     {stats.time_above_250_minutes:.0f} min")
         print(f"Mean BG:                  {stats.mean_bg:.2f} mg/dL")
         print()
+
         self.export_csv(
             f"results/safety_patient_{self.patient_idx}.csv"
         )
-
-
