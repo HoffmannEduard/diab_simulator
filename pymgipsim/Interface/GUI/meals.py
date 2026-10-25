@@ -5,14 +5,38 @@ def meals():
     if not st.session_state.args.multi_scale:
         on = st.toggle("Manual meal sequence")
         if on:
-            sequence_table = pd.DataFrame({"Time": [8*60, 12*60, 18*60],
-                                        "Amount": [30,90,50]})
-            edited_seq = st.data_editor(sequence_table, key=st.session_state.carb_seq_dek, hide_index=False, num_rows="dynamic")
+            #------------------ Erweitern der GUI um zwischen Snack (5 Minuten) und Meal (20 Minuten) wählen zu können.
+            #------------------ Funktionen sind bereits vorhanden, ausschließlich manuelle Auswahl wird erweitert.
+            #------------------ Zusätzlich unter Interface/GUI/generate_results.py weitere Verarbeitung angepasst.
+            sequence_table = pd.DataFrame({
+                "Time": [8*60, 12*60, 18*60],
+                "Amount": [30, 90, 50],
+                "Type": ["Meal", "Meal", "Meal"]
+            })
+
+            edited_seq = st.data_editor(
+                sequence_table,
+                key=st.session_state.carb_seq_dek,
+                hide_index=False,
+                num_rows="dynamic",
+                column_config={
+                    "Type": st.column_config.SelectboxColumn(
+                        "Type",
+                        options=["Meal", "Snack"],
+                        required=True
+                    )
+                }
+            )
+
             st.session_state.meal_generation_mode = "manual"
+
             time = edited_seq["Time"].to_list()
             amount = edited_seq["Amount"].to_list()
+            types = edited_seq["Type"].to_list()
+
             st.session_state.args.manual_meal_times = time
             st.session_state.args.manual_meal_amounts = amount
+            st.session_state.args.manual_meal_types = types
         else:
             st.write("Parameters for random generation")
             carb_bound_low = [st.session_state.settings_file.input_generation.breakfast_carb_range[0],
