@@ -19,9 +19,11 @@ class CombinedSafetyRules:
     """
 
     # Numerische Toleranz
-    INSULIN_EPS = 1e-4 # mU/min
+    INSULIN_EPS = 1e-4  # mU/min
+
     # Mindestbetrag eines relevanten BG-Trends
     BG_RATE_EPS = 0.1  # mg/dL/min
+
     # Mindestbetrag eines relevanten IOB-Trends
     IOB_RATE_EPS = 1e-4  # U/min
 
@@ -64,12 +66,14 @@ class CombinedSafetyRules:
         self.bg_target = float(bg_target)
         self.bg_low_threshold = float(bg_low_threshold)
         self.bg_high_threshold = float(bg_high_threshold)
-        self.max_insulin_rate_mU_min=max_insulin_rate_mU_min
+        self.max_insulin_rate_mU_min = max_insulin_rate_mU_min
         self.safety_bg_reference = float(safety_bg_reference)
+
         self.correction_factor = (
             None if correction_factor is None
             else float(correction_factor)
         )
+
         self.basal_rate_U_hr = (
             None if basal_rate_U_hr is None
             else float(basal_rate_U_hr)
@@ -90,11 +94,11 @@ class CombinedSafetyRules:
         if self.basal_rate_U_hr is None or self.basal_rate_U_hr < 0:
             raise ValueError("basal_rate_U_hr muss positiv sein.")
 
-    
     @staticmethod
     def _valid(value):
         if value is None:
             return False
+
         try:
             return bool(np.isfinite(value))
         except (TypeError, ValueError):
@@ -133,7 +137,7 @@ class CombinedSafetyRules:
         else:
             bg_trend = "STABLE"
 
-        # 3. IOBexcess relativ zum basalen Gleichgewicht
+        # 3. IOB-Exzess relativ zum basalen Gleichgewicht
         if not self._valid(iob_excess):
             iob_level = "UNKNOWN"
         elif iob_excess > 0.0:
@@ -171,6 +175,17 @@ class CombinedSafetyRules:
 
     # ---- STATE ----
     def assess_state(self, state):
+        """
+        Bestimmt den physiologischen Safety State.
+
+        Berücksichtigt BG-Bereich und -Trend sowie IOB-Merkmale.
+
+        Die Regeln sind nach Priorität geordnet.
+        Der erste zutreffende Zustand wird zurückgegeben.
+
+        Die vorgeschlagene Insulinrate wird hier nicht bewertet.
+        """
+
         features = self.classify_features(state)
         """
         Bestimmt den physiologischen Safety State.
@@ -463,6 +478,9 @@ class CombinedSafetyRules:
     # ---- ASSESS ----
     def assess(self, state):
         """
+        Bewertet den physiologischen Zustand und anschließend
+        die vorgeschlagene Controlleraktion.
+
         Returns:
             (safety_state, action_assessment)
         """

@@ -29,7 +29,7 @@ class WrapperState:
     iob_excess: float
     diob_dt: float | None
 
-    proposed_insulin: float # zu bewertende Controller-Aktion
+    proposed_insulin: float
     proposed_excess: float
 
     meal_events: tuple = ()
@@ -60,7 +60,7 @@ class SimpleSafetyWrapper:
     """
 
     INSULIN_EPS = 1e-4
-   
+
     @classmethod
     def from_scenario(
         cls,
@@ -141,7 +141,6 @@ class SimpleSafetyWrapper:
             ),
         )
 
-
     def __init__(
         self,
         patient_idx=0,
@@ -211,7 +210,7 @@ class SimpleSafetyWrapper:
             + self.max_bolus_U * 1000.0 / self.interval_minutes
         )
 
-        # Hovorka-Kompartimente im basalen Gleichgewicht.
+        # Hovorka-Kompartimente im basalen Gleichgewicht
         self.S1 = self.basal_rate_U_min * self.tmaxI
         self.S2 = self.basal_rate_U_min * self.tmaxI
         self.iob_basal = self.S1 + self.S2
@@ -344,7 +343,6 @@ class SimpleSafetyWrapper:
             self.csv_rows[-1]["delivered_insulin_mU_min"] = float(
                 insulin_rate_mU_min
             )
-
 
     def export_csv(self, filepath):
         return self.statistics.export_csv(filepath)
@@ -761,15 +759,25 @@ class SimpleSafetyWrapper:
             abs(delivered_insulin - state.proposed_insulin)
             > self.INSULIN_EPS
         )
-    
+
         # Protokollierung
-        self.record_csv_row(state=state, sample=sample, safety_state=safety_state, action_assessment=action_assessment, mitigation_applied=mitigation_applied,)
+        self.record_csv_row(
+            state=state,
+            sample=sample,
+            safety_state=safety_state,
+            action_assessment=action_assessment,
+            mitigation_applied=mitigation_applied,
+        )
 
         # Statistik
-        self.update_stats(state=state, safety_state=safety_state, action_assessment=action_assessment, mitigation_applied=mitigation_applied,)
+        self.update_stats(
+            state=state,
+            safety_state=safety_state,
+            action_assessment=action_assessment,
+            mitigation_applied=mitigation_applied,
+        )
 
         return delivered_insulin
-
 
     # ------------------------------------------------------------------
     # Statistik
