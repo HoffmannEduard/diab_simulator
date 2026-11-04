@@ -348,7 +348,7 @@ class CombinedSafetyRules:
             0.0,
         )
 
-    def assess_action(self, state, safety_state):
+    def assess_action_old(self, state, safety_state):
         """
         Bewertet die vorgeschlagene Insulinaktion im Safety-Kontext.
 
@@ -456,6 +456,118 @@ class CombinedSafetyRules:
                     return self.ACTION_UNSAFE_UNDERDELIVERY
 
         return self.ACTION_SAFE
+
+
+    def assess_action(self, state, safety_state):
+        """
+        Bewertet die vorgeschlagene Insulinaktion im Safety-Kontext.
+        
+        Prüft zunächst technische Grenzen und anschließend
+        kontextspezifische Risiken durch Über- oder Unterdosierung.
+        
+        Die Bewertung berücksichtigt sowohl den Safety State
+        als auch unmittelbar erkennbare Mahlzeiten- und
+        Aktivitätsrisiken.
+        
+        Gibt SAFE_ACTION, UNSAFE_OVERDELIVERY oder
+        UNSAFE_UNDERDELIVERY zurück.
+        
+        Die Insulinrate wird nicht verändert.
+        """
+
+        proposed = state.proposed_insulin
+        proposed_excess = state.proposed_excess
+
+        bg_rate = state.bg_rate
+        iob_excess = state.iob_excess
+
+        # 1. Technische Plausibilitätsprüfung
+        if not self._valid(proposed):
+            return self.ACTION_UNSAFE_OVERDELIVERY
+
+        if not self._valid(proposed_excess):
+            return self.ACTION_UNSAFE_OVERDELIVERY
+
+        if proposed < 0.0:
+            return self.ACTION_UNSAFE_OVERDELIVERY
+
+        if (
+            self.max_insulin_rate_mU_min is not None
+            and proposed > self.max_insulin_rate_mU_min + self.INSULIN_EPS
+        ):
+            return self.ACTION_UNSAFE_OVERDELIVERY
+
+        # 2. Kritische Hypoglykämie
+        if safety_state in (
+            self.STATE_HYPO_CRITICAL,
+            self.STATE_HYPO_RECOVERING,
+        ):
+            if proposed > self.INSULIN_EPS:
+                return self.ACTION_UNSAFE_OVERDELIVERY
+
+        # 3. Hypoglykämiewarnungen
+        if safety_state in (
+            self.STATE_HYPO_WARNING,
+            self.STATE_HYPO_WARNING_ACCUMULATING,
+        ):
+            if (
+                self._valid(proposed_excess)
+                and proposed_excess > self.INSULIN_EPS
+            ):
+                return self.ACTION_UNSAFE_OVERDELIVERY
+
+        # 4. Aktivitätsbedingtes Überdosierungsrisiko
+        # Unabhängig vom klassifizierten Sicherheitszustand
+        if (
+            self.assess_activity_risk(state)
+            and self._valid(proposed_excess)
+            and proposed_excess > self.INSULIN_EPS
+        ):
+            return self.ACTION_UNSAFE_OVERDELIVERY
+
+        # 5. Mahlzeitenbudgetbedingtes Überdosierungsrisiko
+        # Unabhängig vom klassifizierten Sicherheitszustand
+        if (
+            self.assess_meal_budget_risk(state)
+            and proposed_excess > self.INSULIN_EPS
+        ):
+            return self.ACTION_UNSAFE_OVERDELIVERY
+
+        # 6. Mahlzeitenbezogene Hyperglykämiewarnung
+        if safety_state == self.STATE_HYPER_WARNING_MEAL:
+            if (
+                self._valid(iob_excess)
+                and proposed_excess < -self.INSULIN_EPS
+            ):
+                return self.ACTION_UNSAFE_UNDERDELIVERY
+
+        # 7. Allgemeine Hyperglykämiewarnung
+        if safety_state == self.STATE_HYPER_WARNING:
+            if (
+                self._valid(proposed_excess)
+                and proposed_excess < -self.INSULIN_EPS
+            ):
+                return self.ACTION_UNSAFE_UNDERDELIVERY
+
+        # 8. Kritische Hyperglykämie
+        if safety_state == self.STATE_HYPER_CRITICAL:
+            if (
+                self._valid(state.bg)
+                and self._valid(bg_rate)
+                and self._valid(proposed_excess)
+                and self._valid(iob_excess)
+                and bg_rate > self.BG_RATE_EPS
+                and proposed_excess < -self.INSULIN_EPS
+            ):
+                correction_budget_U = (
+                    self.calculate_correction_budget(state)
+                )
+
+                if correction_budget_U > 0.0:
+                    return self.ACTION_UNSAFE_UNDERDELIVERY
+
+        return self.ACTION_SAFE
+
 
     # ---- ASSESS ----
     def assess(self, state):
