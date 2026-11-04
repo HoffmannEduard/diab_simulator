@@ -47,12 +47,12 @@ class VanillaMPC:
         # =====================================================
         # CUSTOM: Fault Injector
         # =====================================================
-        self.fault_injection_enabled = True
-
+        self.fault_injection_enabled = False
+        # Fault-Typen: OVERRIDE: feste Insulinrate; ADDITIVE: zusätzliche Insulinrate; SHUTDOWN: keine Insulinabgabe
         self.fault_injector = FaultInjector(
             fault_type="ADDITIVE",
-            start_sample=500,
-            end_sample=700,
+            start_sample=600,
+            end_sample=800,
             fault_rate=50.0
         )
 
@@ -446,8 +446,6 @@ class VanillaMPC:
 
         self.update_linear_model()
         basal, bolus = self.mpc_execute()
-        # self.pw_data_object.push_basal(basal)
-        # self.pw_data_object.push_bolus(bolus)
         # insulin = MPC_Controller_01.get_insulin_input_mU_min(basal, bolus)
         insulin_rate = UnitConversion.insulin.Uhr_to_mUmin(basal)+UnitConversion.insulin.U_to_mU(bolus)/self.T
 
@@ -468,6 +466,16 @@ class VanillaMPC:
         self.safety_wrapper.observe(
             bg_mg_dl=G,
             interval_minutes=self.T,
+        )
+
+        # Aktuell bekannt gewordene Mahlzeiten erfassen
+        self.safety_wrapper.observe_meals(
+            current_time_min=sample
+        )
+
+        # Aktuelle Herzfrequenz erfassen um Activity abzuleiten
+        self.safety_wrapper.observe_activity(
+            current_time_min=sample
         )
 
         # 2. Vorgeschlagene Insulinaktion bewerten
@@ -498,6 +506,7 @@ class VanillaMPC:
 
         self.pw_data_object.push_basal(delivered_basal)
         self.pw_data_object.push_bolus(delivered_bolus)
+
 
         inputs[patient_idx,3,sample:sample+self.T] = insulin_rate
         return

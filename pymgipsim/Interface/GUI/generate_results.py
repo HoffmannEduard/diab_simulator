@@ -133,7 +133,7 @@ def run_simulation(uploaded_scenario):
 
         settings_file = generate_inputs_main(scenario_instance=settings_file, args=args,
                                              results_folder_path=st.session_state.results_folder_path)
-
+    
     #------------------ Erweitern der GUI um zwischen Snack (5 Minuten) und Meal (20 Minuten) wählen zu können.
     #------------------ Funktionen sind bereits vorhanden, ausschließlich manuelle Auswahl wird erweitert.
     #------------------ Zusätzlich in der GUI unter Interface/GUI/meals.py Spalte angepasst.

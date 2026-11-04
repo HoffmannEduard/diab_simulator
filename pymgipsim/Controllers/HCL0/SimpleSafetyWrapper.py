@@ -1,11 +1,13 @@
-
 from dataclasses import dataclass
 import numpy as np
-
 from pymgipsim.VirtualPatient.Models import T1DM
-
-from .SafetyRules import BaselineSafetyRules
+from .SafetyRules import CombinedSafetyRules
+from .MealContext import MealContext
 from .WrapperStatistics import WrapperStatistics
+from .MealInsulinBudget import MealInsulinBudget
+from .ActivityContext import ActivityContext
+from pymgipsim.InputGeneration.signal import Signal
+
 
 
 @dataclass
@@ -30,18 +32,28 @@ class WrapperState:
     proposed_insulin: float
     proposed_excess: float
 
+    meal_events: tuple = ()
+    glucose_appearance_mmol_min: float = 0.0
+    d_glucose_appearance_dt_mmol_min2: float | None = None
+    meal_budget_remaining_U: float = 0.0
+    meal_budget_exceeded: bool = False
+
+    activity_state: str = "INACTIVE"
+    heart_rate_bpm: float | None = None
+    hrr_relative: float = 0.0
+
 
 class SimpleSafetyWrapper:
     """
     Regelbasierte Sicherheitsüberwachung für einen AID-Controller.
 
     Der Wrapper:
-    - erfasst Glukose- und Insulinkontext,
+    - erfasst Glukose-, Insulin-, Mahlzeiten- und Aktivitätskontext,
     - erstellt daraus einen WrapperState,
     - bewertet den physiologischen Zustand und die vorgeschlagene
-      Controlleraktion mithilfe von BaselineSafetyRules,
+    Controlleraktion mithilfe von CombinedSafetyRules,
     - verändert ausschließlich als unsicher bewertete Aktionen,
-      sofern die Mitigation aktiviert ist,
+    sofern die Mitigation aktiviert ist,
     - protokolliert Bewertungen und tatsächlich abgegebenes Insulin.
 
     Die reguläre Insulinregelung bleibt Aufgabe des MPC.
@@ -69,6 +81,40 @@ class SimpleSafetyWrapper:
         model_parameters = T1DM.ExtHovorka.Parameters(
             np.asarray(scenario_instance.patient.model.parameters)
         )
+        
+        # Herzfrequenzsignal aus dem bereits erzeugten Szenario
+        time = np.arange(
+            scenario_instance.settings.start_time,
+            scenario_instance.settings.end_time,
+            scenario_instance.settings.sampling_time,
+        )
+
+        heart_rate_events = scenario_instance.inputs.heart_rate
+
+        heart_rate_signal = Signal(
+            time=time,
+            sampling_time=scenario_instance.settings.sampling_time,
+            start_time=heart_rate_events.start_time,
+            magnitude=heart_rate_events.magnitude,
+        ).sampled_signal
+
+        meal_events = []
+
+        for event_type, source in (
+            ("Meal", scenario_instance.inputs.meal_carb),
+            ("Snack", scenario_instance.inputs.snack_carb),
+        ):
+            times = source.start_time[patient_idx]
+            amounts = source.magnitude[patient_idx]
+            durations = source.duration[patient_idx]
+
+            for time, amount, duration in zip(times, amounts, durations):
+                meal_events.append((
+                    float(time),
+                    float(amount),
+                    event_type,
+                    float(duration)
+                ))
 
         return cls(
             patient_idx=patient_idx,
@@ -77,8 +123,22 @@ class SimpleSafetyWrapper:
             correction_factor=float(
                 demographic.correction_bolus[patient_idx]
             ),
+            carb_insulin_ratio=float(
+                demographic.carb_insulin_ratio[patient_idx]
+            ),
             target_bg_mg_dl=target_bg_mg_dl,
+            meal_events=meal_events,
+            AG=float(model_parameters.AG[patient_idx]),
+            tmaxG=float(model_parameters.tmaxG[patient_idx]),
+            tmaxGFast=float(model_parameters.tmaxGFast[patient_idx]),
+            start_time_min=float(scenario_instance.settings.start_time),
             intervention_enabled=intervention_enabled,
+            heart_rate_signal=heart_rate_signal[patient_idx],
+            HRrest=float(model_parameters.HRrest[patient_idx]),
+            HRmax=float(model_parameters.HRmax[patient_idx]),
+            sampling_time_min=float(
+                scenario_instance.settings.sampling_time
+            ),
         )
 
     def __init__(
@@ -87,8 +147,18 @@ class SimpleSafetyWrapper:
         tmaxI=None,
         basal_rate_U_hr=None,
         correction_factor=None,
+        carb_insulin_ratio=None,
         target_bg_mg_dl=None,
+        meal_events=None,
+        AG=None,
+        tmaxG=None,
+        tmaxGFast=None,
+        start_time_min=0.0,
         intervention_enabled=False,
+        heart_rate_signal=None,
+        HRrest=None,
+        HRmax=None,
+        sampling_time_min=1.0,
     ):
         # Patientenzuordnung und Konfiguration
         self.patient_idx = int(patient_idx)
@@ -107,6 +177,17 @@ class SimpleSafetyWrapper:
                 "basal_rate_U_hr muss als nichtnegative Basalrate in U/h "
                 "übergeben werden."
             )
+
+        if (
+            carb_insulin_ratio is None
+            or not np.isfinite(carb_insulin_ratio)
+            or carb_insulin_ratio <= 0.0
+        ):
+            raise ValueError(
+                "carb_insulin_ratio muss positiv und endlich sein."
+            )
+
+        self.carb_insulin_ratio = float(carb_insulin_ratio)
 
         if target_bg_mg_dl is None:
             raise ValueError(
@@ -140,7 +221,35 @@ class SimpleSafetyWrapper:
         self.current_bg = None
         self.current_bg_rate = None
 
-        self.safety_rules = BaselineSafetyRules(
+        # Mahlzeitenkontext
+        self.meal_context = MealContext(
+            meal_events=meal_events,
+            AG=AG,
+            tmaxG=tmaxG,
+            tmaxGFast=tmaxGFast,
+            start_time_min=start_time_min,
+        )
+
+        # Mahlzeitenbudget zur Erkennung möglicher Überdosierung
+        self.meal_budget = MealInsulinBudget(
+            carb_insulin_ratio=self.carb_insulin_ratio,
+            horizon_min=240.0,
+        )
+
+        # Aktivitaetskontext
+        self.activity_context = ActivityContext(
+            heart_rate_signal=heart_rate_signal,
+            HRrest=HRrest,
+            HRmax=HRmax,
+            sampling_time_min=sampling_time_min,
+            start_time_min=start_time_min,
+        )
+
+        self.current_time_min = float(start_time_min)
+
+        self.previous_glucose_appearance = None
+
+        self.safety_rules = CombinedSafetyRules(
             bg_target=self.target_bg_mg_dl,
             max_insulin_rate_mU_min=self.max_insulin_rate_mU_min,
             correction_factor=self.correction_factor,
@@ -151,10 +260,10 @@ class SimpleSafetyWrapper:
             patient_idx=self.patient_idx,
             safety_rules=self.safety_rules,
         )
-
         # Kompatibilität mit bestehenden Zugriffen auf Wrapper-Attribute
         self.stats = self.statistics.stats
         self.csv_rows = self.statistics.csv_rows
+
 
         self.last_state = None
         self.last_safety_state = None
@@ -212,8 +321,9 @@ class SimpleSafetyWrapper:
         Erfasst die tatsächlich abgegebene Insulinrate nach der
         Safety-Bewertung.
 
-        Aktualisiert die subkutanen Insulinkompartimente S1 und S2
-        und ergänzt den entsprechenden CSV-Eintrag.
+        Aktualisiert die subkutanen Insulinkompartimente S1 und S2,
+        berücksichtigt die Insulinabgabe im Mahlzeitenbudget und
+        ergänzt den entsprechenden CSV-Eintrag.
 
         Muss nach evaluate() mit der freigegebenen Insulinrate
         aufgerufen werden.
@@ -223,16 +333,19 @@ class SimpleSafetyWrapper:
             insulin_rate_mU_min=insulin_rate_mU_min,
             interval_minutes=interval_minutes,
         )
-
+        self.meal_budget.record_delivery(
+            now_min=self.current_time_min,
+            delivered_rate_mU_min=insulin_rate_mU_min,
+            basal_rate_mU_min=self.basal_rate_U_min * 1000.0,
+            dt_min=interval_minutes,
+        )
         if self.csv_rows:
             self.csv_rows[-1]["delivered_insulin_mU_min"] = float(
                 insulin_rate_mU_min
             )
 
     def export_csv(self, filepath):
-        """Delegiert den CSV-Export an WrapperStatistics."""
-
-        self.statistics.export_csv(filepath)
+        return self.statistics.export_csv(filepath)
 
     # ------------------------------------------------------------------
     # IOB
@@ -277,8 +390,51 @@ class SimpleSafetyWrapper:
         return diob_dt
 
     # ------------------------------------------------------------------
-    # CGM-Messwerte
+    # Mahlzeitenabsorption
     # ------------------------------------------------------------------
+
+    def estimate_dglucose_appearance_dt(
+        self,
+        current_glucose_appearance,
+        interval_minutes=5,
+    ):
+        """
+        Berechnet die zeitliche Änderungsrate der modellierten
+        Glukose-Erscheinungsrate in mmol/min².
+        """
+
+        current_glucose_appearance = float(
+            current_glucose_appearance
+        )
+        dt = float(interval_minutes)
+
+        if not np.isfinite(current_glucose_appearance):
+            raise ValueError(
+                "Glukose-Erscheinungsrate muss endlich sein."
+            )
+
+        if not np.isfinite(dt) or dt <= 0:
+            raise ValueError(
+                "interval_minutes muss positiv und endlich sein."
+            )
+
+        if self.previous_glucose_appearance is None:
+            d_appearance_dt = None
+        else:
+            d_appearance_dt = (
+                current_glucose_appearance
+                - self.previous_glucose_appearance
+            ) / dt
+
+        self.previous_glucose_appearance = (
+            current_glucose_appearance
+        )
+
+        return d_appearance_dt
+    
+    # --------------------------------------------------
+    # Observation (CGM-Messwerte, Meals, Activity)
+    # --------------------------------------------------
 
     def observe(self, bg_mg_dl, interval_minutes=5):
         """
@@ -307,6 +463,22 @@ class SimpleSafetyWrapper:
 
         self.current_bg = bg
 
+    def observe_meals(self, current_time_min):
+        self.current_time_min = float(current_time_min)
+
+        self.meal_context.observe_meals(current_time_min)
+        self.meal_context.update(current_time_min)
+
+        self.meal_budget.observe(
+            observed_meals=self.meal_context.get_context(),
+            now_min=self.current_time_min,
+        )
+    
+    def observe_activity(self, current_time_min):
+        self.activity_context.observe_activity(
+            current_time_min=current_time_min
+        )
+    
     # ------------------------------------------------------------------
     # Safety Context
     # ------------------------------------------------------------------
@@ -319,11 +491,11 @@ class SimpleSafetyWrapper:
         interval_minutes=5,
     ):
         """
-        Erstellt den Safety-Kontext vor der aktuellen Insulinabgabe.
+        Erstellt den aktuellen Safety-Kontext vor der Insulinabgabe.
 
         Berechnet die insulinbezogenen Merkmale und führt sie mit
-        dem aktuellen BG und der vorgeschlagenen Controlleraktion
-        zusammen.
+        den bereits aktualisierten Mahlzeiten- und Aktivitätsmerkmalen
+        sowie der vorgeschlagenen Controlleraktion zusammen.
 
         Die Methode trifft keine Safety-Entscheidung.
         """
@@ -341,15 +513,51 @@ class SimpleSafetyWrapper:
             float(proposed_insulin) - basal_rate_mU_min
         )
 
+        absorption = self.meal_context.get_absorption_features()
+
+        glucose_appearance = float(
+            absorption["glucose_appearance_mmol_min"]
+        )
+
+        d_glucose_appearance_dt = (
+            self.estimate_dglucose_appearance_dt(
+                current_glucose_appearance=glucose_appearance,
+                interval_minutes=interval_minutes,
+            )
+        )
+
+        budget_snapshot = self.meal_budget.snapshot(
+            now_min=self.current_time_min,
+            proposed_rate_mU_min=proposed_insulin,
+            basal_rate_mU_min=self.basal_rate_U_min * 1000.0,
+            dt_min=interval_minutes,
+        )
+
+        activity_features = self.activity_context.get_features()
+
         state = WrapperState(
             bg=float(bg),
             bg_rate=None if bg_rate is None else float(bg_rate),
             iob=float(iob),
             iob_excess=float(iob_excess),
             diob_dt=None if diob_dt is None else float(diob_dt),
+
             proposed_insulin=float(proposed_insulin),
             proposed_excess=float(proposed_excess),
+
+            meal_events=self.meal_context.get_context(),
+            glucose_appearance_mmol_min=glucose_appearance,
+            d_glucose_appearance_dt_mmol_min2=(
+                d_glucose_appearance_dt
+            ),
+            meal_budget_remaining_U=budget_snapshot["meal_budget_remaining_U"],
+            meal_budget_exceeded=budget_snapshot["meal_budget_exceeded"],
+
+            activity_state=activity_features["activity_state"],
+            heart_rate_bpm=activity_features["heart_rate_bpm"],
+            hrr_relative=activity_features["hrr_relative"],
         )
+
 
         self.last_state = state
 
@@ -384,44 +592,56 @@ class SimpleSafetyWrapper:
 
         Gibt die resultierende Insulinrate in mU/min zurück.
         """
-
         proposed = state.proposed_insulin
 
         # HYPOGLYKÄMIE-Risiko behandeln
-        if action_assessment == BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY:
+        if action_assessment == CombinedSafetyRules.ACTION_UNSAFE_OVERDELIVERY:
 
             # 1. Kritische Hypoglykämie: Insulin stoppen
             if safety_state in (
-                BaselineSafetyRules.STATE_HYPO_CRITICAL,
-                BaselineSafetyRules.STATE_HYPO_RECOVERING,
+                CombinedSafetyRules.STATE_HYPO_CRITICAL,
+                CombinedSafetyRules.STATE_HYPO_RECOVERING,
             ):
                 return 0.0
 
             # 2. Hypo-Warning: Auf Basalrate begrenzen
             if safety_state in (
-                BaselineSafetyRules.STATE_HYPO_WARNING,
-                BaselineSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
+                CombinedSafetyRules.STATE_HYPO_WARNING,
+                CombinedSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
             ):
                 basal_mU_min = self.basal_rate_U_hr * 1000.0 / 60.0
                 return min(proposed, basal_mU_min)
 
-            # 3. Technische Maximalrate durchsetzen
+            # Activity-bedingte Ueberdosierung:
+            # zusaetzliches Insulin auf Basalrate begrenzen
+            if self.safety_rules.assess_activity_risk(state):
+                basal_mU_min = self.basal_rate_U_min * 1000.0
+                return min(proposed, basal_mU_min)
+            
+            # 3. Mahlzeitenbudget-Risiko: Auf Basalrate begrenzen
+            if self.safety_rules.assess_meal_budget_risk(state):
+                basal_mU_min = self.basal_rate_U_min * 1000.0
+                return min(proposed, basal_mU_min)        
+
+            # 4. Technische Maximalrate durchsetzen
             return min(proposed, self.max_insulin_rate_mU_min)
 
         # HYPERGLYKÄMIE-Risiko behandeln
-        if action_assessment == BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY:
-
+        if action_assessment == CombinedSafetyRules.ACTION_UNSAFE_UNDERDELIVERY:
             # 1. Hyper-Warning: höchstens auf Basalrate anheben
-            if safety_state == BaselineSafetyRules.STATE_HYPER_WARNING:
+            if safety_state ==CombinedSafetyRules.STATE_HYPER_WARNING:
                 basal_mU_min = self.basal_rate_U_min * 1000.0
 
                 return min(
                     max(proposed, basal_mU_min),
                     self.max_insulin_rate_mU_min,
                 )
+ 
+            if safety_state == CombinedSafetyRules.STATE_HYPER_WARNING_MEAL:
+                return self.calculate_hyper_correction(state)
 
             # 2. Hyper-Critical: Korrekturinsulin + Basalrate
-            if safety_state == BaselineSafetyRules.STATE_HYPER_CRITICAL:
+            if safety_state == CombinedSafetyRules.STATE_HYPER_CRITICAL:
                 return self.calculate_hyper_correction(state)
 
         return proposed
@@ -494,7 +714,7 @@ class SimpleSafetyWrapper:
         Bewertet die vorgeschlagene Controlleraktion anhand des
         zuvor erfassten Safety-Kontexts.
 
-        Ermittelt den Safety State und das Action Assessment.
+        Ermittelt den Safety State und die Action Assessment.
         Ist die Mitigation aktiviert, werden als unsicher bewertete
         Insulinanforderungen entsprechend den Safety-Regeln begrenzt
         oder korrigiert.
@@ -524,8 +744,8 @@ class SimpleSafetyWrapper:
         if (
             self.intervention_enabled
             and action_assessment in (
-                BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
-                BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
+                CombinedSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
+                CombinedSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
             )
         ):
             delivered_insulin = self.mitigate(
@@ -563,41 +783,15 @@ class SimpleSafetyWrapper:
     # Statistik
     # ------------------------------------------------------------------
 
-    def record_csv_row(
-        self,
-        state,
-        sample,
-        safety_state,
-        action_assessment,
-        mitigation_applied,
-    ):
-        """Delegiert die CSV-Protokollierung an WrapperStatistics."""
-
-        self.statistics.record_csv_row(
-            state=state,
-            sample=sample,
-            safety_state=safety_state,
-            action_assessment=action_assessment,
-            mitigation_applied=mitigation_applied,
+    def record_csv_row(self, state, sample, safety_state, action_assessment, mitigation_applied):
+        return self.statistics.record_csv_row(
+            state, sample, safety_state, action_assessment, mitigation_applied
         )
 
-    def update_stats(
-        self,
-        state,
-        safety_state,
-        action_assessment,
-        mitigation_applied,
-    ):
-        """Delegiert die Statistikaktualisierung an WrapperStatistics."""
-
-        self.statistics.update_stats(
-            state=state,
-            safety_state=safety_state,
-            action_assessment=action_assessment,
-            mitigation_applied=mitigation_applied,
+    def update_stats(self, state, safety_state, action_assessment, mitigation_applied):
+        return self.statistics.update_stats(
+            state, safety_state, action_assessment, mitigation_applied
         )
 
     def print_summary(self):
-        """Delegiert die Zusammenfassung an WrapperStatistics."""
-
-        self.statistics.print_summary()
+        return self.statistics.print_summary()

@@ -1,9 +1,7 @@
-
 from dataclasses import dataclass, field
 import csv
 from pathlib import Path
-
-from .SafetyRules import BaselineSafetyRules
+from .SafetyRules import CombinedSafetyRules
 
 
 @dataclass
@@ -84,9 +82,8 @@ class WrapperStatistics:
     def __init__(self, patient_idx, safety_rules):
         self.patient_idx = int(patient_idx)
         self.safety_rules = safety_rules
-
-        self.stats = WrapperStats()
         self.csv_rows = []
+        self.stats = WrapperStats()
 
     def export_csv(self, filepath):
         """Exportiert alle Safety-Bewertungen als CSV."""
@@ -103,17 +100,18 @@ class WrapperStatistics:
         with filepath.open(
             mode="w",
             newline="",
-            encoding="utf-8",
+            encoding="utf-8"
         ) as file:
             writer = csv.DictWriter(
                 file,
-                fieldnames=fieldnames,
+                fieldnames=fieldnames
             )
 
             writer.writeheader()
             writer.writerows(self.csv_rows)
 
         print(f"Safety-CSV gespeichert: {filepath}")
+
 
     def record_csv_row(
         self,
@@ -135,6 +133,7 @@ class WrapperStatistics:
         """
 
         features = self.safety_rules.last_features
+        meal_budget_risk = self.safety_rules.assess_meal_budget_risk(state)
 
         self.csv_rows.append({
             "sample": sample,
@@ -149,6 +148,44 @@ class WrapperStatistics:
             "iob_U": state.iob,
             "iob_excess_U": state.iob_excess,
             "diob_dt_U_min": state.diob_dt,
+
+            # Mahlzeitenkontext
+            "meal_event_count": len(state.meal_events),
+
+            "last_meal_time_min": (
+                state.meal_events[-1][0]
+                if state.meal_events else None
+            ),
+
+            "last_meal_carbs_g": (
+                state.meal_events[-1][1]
+                if state.meal_events else None
+            ),
+
+            "last_meal_type": (
+                state.meal_events[-1][2]
+                if state.meal_events else None
+            ),
+
+            "glucose_appearance_mmol_min": (
+                state.glucose_appearance_mmol_min
+            ),
+
+            "d_glucose_appearance_dt_mmol_min2": (
+                state.d_glucose_appearance_dt_mmol_min2
+            ),
+            # Mahlzeitenabhängiges Insulinbudget
+            "meal_budget_remaining_U": state.meal_budget_remaining_U,
+            "meal_budget_exceeded": state.meal_budget_exceeded,
+            "meal_budget_risk": meal_budget_risk,
+
+            # Aktivitaetskontext
+            "activity_state": state.activity_state,
+            "heart_rate_bpm": state.heart_rate_bpm,
+            "hrr_relative": state.hrr_relative,
+            "activity_risk": (
+                self.safety_rules.assess_activity_risk(state)
+            ),
 
             # Controlleraktion
             "proposed_insulin_mU_min": state.proposed_insulin,
@@ -167,6 +204,7 @@ class WrapperStatistics:
             "action_assessment": action_assessment,
         })
 
+
     def update_stats(
         self,
         state,
@@ -183,10 +221,10 @@ class WrapperStatistics:
         stats.bg_sum += state.bg
 
         # Safety State
-        if safety_state == BaselineSafetyRules.STATE_NORMAL:
+        if safety_state == CombinedSafetyRules.STATE_NORMAL:
             stats.normal_state_count += 1
 
-        elif safety_state == BaselineSafetyRules.STATE_UNKNOWN:
+        elif safety_state == CombinedSafetyRules.STATE_UNKNOWN:
             stats.unknown_state_count += 1
 
         else:
@@ -196,7 +234,7 @@ class WrapperStatistics:
             )
 
         # Controller Action
-        if action_assessment == BaselineSafetyRules.ACTION_SAFE:
+        if action_assessment == CombinedSafetyRules.ACTION_SAFE:
             stats.safe_action_count += 1
 
         else:
@@ -225,6 +263,7 @@ class WrapperStatistics:
         if state.bg > 250.0:
             stats.time_above_250_count += 1
 
+
     def print_summary(self):
         """Zusammenfassung der Safety-Bewertung."""
 
@@ -239,28 +278,29 @@ class WrapperStatistics:
         print("--- Safety States ---")
 
         states = [
-            BaselineSafetyRules.STATE_NORMAL,
-            BaselineSafetyRules.STATE_UNKNOWN,
-            BaselineSafetyRules.STATE_UNCLASSIFIED,
-            BaselineSafetyRules.STATE_HYPO_WARNING,
-            BaselineSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
-            BaselineSafetyRules.STATE_HYPO_CRITICAL,
-            BaselineSafetyRules.STATE_HYPO_RECOVERING,
-            BaselineSafetyRules.STATE_HYPER_WARNING,
-            BaselineSafetyRules.STATE_HYPER_CRITICAL,
-            BaselineSafetyRules.STATE_HYPER_RECOVERING,
+            CombinedSafetyRules.STATE_NORMAL,
+            CombinedSafetyRules.STATE_UNKNOWN,
+            CombinedSafetyRules.STATE_UNCLASSIFIED,
+            CombinedSafetyRules.STATE_HYPO_WARNING,
+            CombinedSafetyRules.STATE_HYPO_WARNING_ACCUMULATING,
+            CombinedSafetyRules.STATE_HYPO_CRITICAL,
+            CombinedSafetyRules.STATE_HYPO_RECOVERING,
+            CombinedSafetyRules.STATE_HYPER_WARNING,
+            CombinedSafetyRules.STATE_HYPER_CRITICAL,
+            CombinedSafetyRules.STATE_HYPER_WARNING_MEAL,
+            CombinedSafetyRules.STATE_HYPER_RECOVERING,
+            CombinedSafetyRules.STATE_ACTIVITY_WARNING,
+            CombinedSafetyRules.STATE_ACTIVITY_RECOVERY_WARNING,
         ]
 
         for safety_state in states:
-            if safety_state == BaselineSafetyRules.STATE_NORMAL:
+            if safety_state == CombinedSafetyRules.STATE_NORMAL:
                 count = stats.normal_state_count
-
-            elif safety_state == BaselineSafetyRules.STATE_UNKNOWN:
+            elif safety_state == CombinedSafetyRules.STATE_UNKNOWN:
                 count = stats.unknown_state_count
 
-            elif safety_state == BaselineSafetyRules.STATE_UNCLASSIFIED:
+            elif safety_state == CombinedSafetyRules.STATE_UNCLASSIFIED:
                 count = stats.unclassified_state_count
-
             else:
                 count = stats.risk_counts.get(safety_state, 0)
 
@@ -279,26 +319,22 @@ class WrapperStatistics:
             100.0 * risk_count / stats.calls
             if stats.calls else 0.0
         )
-
+        
         print("--------------------------------------------")
         print(
             f"{'TOTAL RISK STATES':<22}"
             f"{risk_count:>6} ({risk_percentage:>6.2f} %)"
         )
-
         print()
         print("--- Action Assessments ---")
-
         actions = [
-            BaselineSafetyRules.ACTION_SAFE,
-            BaselineSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
-            BaselineSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
+            CombinedSafetyRules.ACTION_SAFE,
+            CombinedSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
+            CombinedSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
         ]
-
         for action in actions:
-            if action == BaselineSafetyRules.ACTION_SAFE:
+            if action == CombinedSafetyRules.ACTION_SAFE:
                 count = stats.safe_action_count
-
             else:
                 count = stats.action_counts.get(action, 0)
 
@@ -306,12 +342,10 @@ class WrapperStatistics:
                 100.0 * count / stats.calls
                 if stats.calls else 0.0
             )
-
             print(
                 f"{action:<22}"
                 f"{count:>6} ({percentage:>6.2f} %)"
             )
-
         print()
         print("--- Mitigation ---")
         print(f"Mitigation Count:           {stats.mitigation_count}")
@@ -326,7 +360,8 @@ class WrapperStatistics:
         print(f"Time above 250 mg/dL:     {stats.time_above_250_minutes:.0f} min")
         print(f"Mean BG:                  {stats.mean_bg:.2f} mg/dL")
         print()
-
         self.export_csv(
             f"results/safety_patient_{self.patient_idx}.csv"
         )
+
+
