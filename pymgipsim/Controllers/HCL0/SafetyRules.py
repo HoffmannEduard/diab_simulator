@@ -315,12 +315,24 @@ class CombinedSafetyRules:
         Die Methode trifft keine Entscheidung über die
         abzugebende Insulinrate.
         """
+        if self.recovery_with_meal(state):
+            return False
+        
         return (
             state.activity_state in ("ACTIVE", "RECOVERY")
             and self._valid(state.bg_rate)
             and state.bg_rate < -self.BG_RATE_EPS
             and self._valid(state.iob_excess)
             and state.iob_excess > 0.0
+        )
+
+    def recovery_with_meal(self, state):
+        return (
+            state.activity_state == "RECOVERY"
+            and self._valid(state.glucose_appearance_mmol_min)
+            and state.glucose_appearance_mmol_min > 0.0
+            and self._valid(state.d_glucose_appearance_dt_mmol_min2)
+            and state.d_glucose_appearance_dt_mmol_min2 > 0.0
         )
 
     # ---- ACTION ----
@@ -438,6 +450,14 @@ class CombinedSafetyRules:
             and proposed_excess > self.INSULIN_EPS
         ):
             return self.ACTION_UNSAFE_OVERDELIVERY
+
+        # Keine erzwungene Insulinerhöhung während Aktivität
+        # oder bei Mahlzeitenabsorption während Recovery.
+        if (
+            state.activity_state == "ACTIVE"
+            or self.recovery_with_meal(state)
+        ):
+            return self.ACTION_SAFE
 
         # 6. Mahlzeitenbezogene Hyperglykämiewarnung
         if safety_state == self.STATE_HYPER_WARNING_MEAL:

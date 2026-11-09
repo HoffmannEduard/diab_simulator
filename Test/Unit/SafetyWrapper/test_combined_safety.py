@@ -171,26 +171,23 @@ class TestCombinedSafety(unittest.TestCase):
 
         self.assertAlmostEqual(delivered, self.basal)
 
+    
     def test_meal_hyper_warning_without_activity_risk(self):
         """
-        Der vorhandene Activity-Kontext darf eine
-        Meal-Hyperwarnung ohne Activity-Risiko
-        nicht verhindern.
+        Bei ACTIVE und steigender mahlzeitenbedingter Glukose
+        darf keine zusätzliche Insulinabgabe erzwungen werden.
         """
-
-        state = self.make_state(
-            bg=150.0,
-            bg_rate=0.3,
-            iob_excess=0.0,
-            activity_state="ACTIVE",
-            proposed_insulin=5.0,
-            glucose_appearance=0.1,
-            d_glucose_appearance_dt=0.01,
-        )
-
-        self.assertFalse(
-            self.rules.assess_activity_risk(state)
-        )
+        state = self.make_state()
+        state.bg = 150.0
+        state.bg_rate = 0.3
+        state.activity_state = "ACTIVE"
+        state.iob_excess = 0.0
+        state.diob_dt = 0.0
+        state.proposed_insulin = 5.0
+        state.proposed_excess = 5.0 - 1000.0 / 60.0
+        state.glucose_appearance_mmol_min = 0.1
+        state.d_glucose_appearance_dt_mmol_min2 = 0.01
+        state.meal_budget_exceeded = False
 
         safety_state, assessment = self.rules.assess(state)
 
@@ -198,17 +195,69 @@ class TestCombinedSafety(unittest.TestCase):
             safety_state,
             CombinedSafetyRules.STATE_HYPER_WARNING_MEAL,
         )
-
         self.assertEqual(
             assessment,
-            CombinedSafetyRules.ACTION_UNSAFE_UNDERDELIVERY,
+            CombinedSafetyRules.ACTION_SAFE,
         )
 
-        delivered = self.wrapper.mitigate(
-            state, safety_state, assessment
+
+    def test_recovery_without_meal_limits_insulin(self):
+        """
+        Ohne Mahlzeitenabsorption bleibt die bisherige
+        aktivitätsbedingte Begrenzung während RECOVERY erhalten.
+        """
+        state = self.make_state()
+        state.bg = 130.0
+        state.bg_rate = -0.3
+        state.activity_state = "RECOVERY"
+        state.iob_excess = 1.0
+        state.diob_dt = 0.0
+        state.proposed_insulin = 50.0
+        state.proposed_excess = 50.0 - 1000.0 / 60.0
+        state.glucose_appearance_mmol_min = 0.0
+        state.d_glucose_appearance_dt_mmol_min2 = 0.0
+        state.meal_budget_exceeded = False
+
+        safety_state, assessment = self.rules.assess(state)
+
+        self.assertEqual(
+            safety_state,
+            CombinedSafetyRules.STATE_ACTIVITY_RECOVERY_WARNING,
+        )
+        self.assertEqual(
+            assessment,
+            CombinedSafetyRules.ACTION_UNSAFE_OVERDELIVERY,
         )
 
-        self.assertGreater(delivered, self.basal)
+
+    def test_recovery_with_meal_allows_mpc_request(self):
+        """
+        Bei RECOVERY und zunehmender Mahlzeitenabsorption
+        wird die MPC-Anforderung nicht allein aufgrund
+        des Aktivitätskontexts begrenzt.
+        """
+        state = self.make_state()
+        state.bg = 130.0
+        state.bg_rate = -0.3
+        state.activity_state = "RECOVERY"
+        state.iob_excess = 1.0
+        state.diob_dt = 0.0
+        state.proposed_insulin = 50.0
+        state.proposed_excess = 50.0 - 1000.0 / 60.0
+        state.glucose_appearance_mmol_min = 0.1
+        state.d_glucose_appearance_dt_mmol_min2 = 0.01
+        state.meal_budget_exceeded = False
+
+        safety_state, assessment = self.rules.assess(state)
+
+        self.assertEqual(
+            safety_state,
+            CombinedSafetyRules.STATE_NORMAL,
+        )
+        self.assertEqual(
+            assessment,
+            CombinedSafetyRules.ACTION_SAFE,
+        )
 
 
 if __name__ == "__main__":
