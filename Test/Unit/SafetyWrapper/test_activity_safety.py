@@ -97,24 +97,24 @@ class TestActivitySafety(unittest.TestCase):
     def test_activity_requires_minimum_duration(self):
         """
         Die Aktivitätsschwelle muss mindestens
-        zehn Minuten erreicht sein.
+        fünf Minuten erreicht sein.
 
         Bei einem Minutenraster entsprechen die
-        Werte t=0 bis t=9 zehn Messintervallen.
+        Werte t=0 bis t=4 fünf Messintervallen.
         """
 
         context = self.make_context(
             heart_rate_signal=[120.0] * 30
         )
 
-        context.observe_activity(current_time_min=8.0)
+        context.observe_activity(current_time_min=3.0)
 
         self.assertEqual(
             context.state,
             ActivityContext.INACTIVE,
         )
 
-        context.observe_activity(current_time_min=9.0)
+        context.observe_activity(current_time_min=4.0)
 
         self.assertEqual(
             context.state,
@@ -199,11 +199,11 @@ class TestActivitySafety(unittest.TestCase):
             heart_rate_signal=[120.0] * 30
         )
 
-        context.observe_activity(current_time_min=4.0)
+        context.observe_activity(current_time_min=3.0)
 
         self.assertAlmostEqual(
             context.elevated_duration_min,
-            5.0,
+            4.0,
         )
 
         self.assertEqual(
@@ -212,15 +212,15 @@ class TestActivitySafety(unittest.TestCase):
         )
 
         # Derselbe Zeitpunkt darf nicht erneut zählen.
-        context.observe_activity(current_time_min=4.0)
+        context.observe_activity(current_time_min=3.0)
 
         self.assertAlmostEqual(
             context.elevated_duration_min,
-            5.0,
+            4.0,
         )
 
         # Erst nach weiteren fünf HR-Messwerten aktiv.
-        context.observe_activity(current_time_min=9.0)
+        context.observe_activity(current_time_min=4.0)
 
         self.assertEqual(
             context.state,
