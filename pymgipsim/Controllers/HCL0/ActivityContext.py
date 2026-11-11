@@ -12,8 +12,8 @@ class ActivityContext:
     """
 
     # Vorläufige experimentelle Parameter
-    HRR_THRESHOLD = 0.40
-    MIN_ACTIVITY_DURATION_MIN = 10.0
+    HRR_THRESHOLD = 0.30
+    MIN_ACTIVITY_DURATION_MIN = 5.0
     RECOVERY_WINDOW_MIN = 60.0
 
     INACTIVE = "INACTIVE"
