@@ -52,11 +52,10 @@ if 'args' not in st.session_state:
         args = generate_parser_cli().parse_args()  # Hardcoded selection of singlescale
         args.model_name = "T1DM.ExtHovorka"  # Select Hovorka model
         args.patient_names = [
-            "Patient_1",
-            #"Patient_2", 
-            #"Patient_9",
-            #"Patient_12",
-            #"Patient_17",
+            "Patient_1", "Patient_2", "Patient_3", "Patient_4", "Patient_5",
+            "Patient_6", "Patient_7", "Patient_8", "Patient_9", "Patient_10",
+            "Patient_11", "Patient_12", "Patient_13", "Patient_14", "Patient_15", 
+            "Patient_16", "Patient_17", "Patient_18", "Patient_19", "Patient_20"
             ]
         st.session_state.args = args
         subprocess.run(['python', 'initialization.py'])
