@@ -638,7 +638,19 @@ class SimpleSafetyWrapper:
                 )
  
             if safety_state == CombinedSafetyRules.STATE_HYPER_WARNING_MEAL:
-                return self.calculate_hyper_correction(state)
+                    # Während der Erholung mit Mahlzeitenabsorption:
+                    # nur fehlende Basalversorgung wiederherstellen
+                    if self.safety_rules.recovery_with_meal(state):
+                        basal_mU_min = self.basal_rate_U_min * 1000.0
+
+                        return min(
+                            max(proposed, basal_mU_min),
+                            self.max_insulin_rate_mU_min,
+                        )
+
+                    # Außerhalb dieses Sonderfalls:
+                    # bestehende Hyperglykämie-Korrektur beibehalten
+                    return self.calculate_hyper_correction(state)
 
             # 2. Hyper-Critical: Korrekturinsulin + Basalrate
             if safety_state == CombinedSafetyRules.STATE_HYPER_CRITICAL:

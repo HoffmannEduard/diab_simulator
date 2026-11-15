@@ -451,12 +451,20 @@ class CombinedSafetyRules:
         ):
             return self.ACTION_UNSAFE_OVERDELIVERY
 
-        # Keine erzwungene Insulinerhöhung während Aktivität
-        # oder bei Mahlzeitenabsorption während Recovery.
-        if (
-            state.activity_state == "ACTIVE"
-            or self.recovery_with_meal(state)
-        ):
+        # Keine erzwungene Insulinerhöhung während Aktivität.
+        # Bei Recovery nur bei Mahlzeitenabsorption + steigendem BG.
+        if state.activity_state == "ACTIVE":
+            return self.ACTION_SAFE
+
+        if self.recovery_with_meal(state):
+            if (
+                state.bg >= self.bg_target
+                and self._valid(state.bg_rate)
+                and state.bg_rate > self.BG_RATE_EPS
+                and state.proposed_excess < -self.INSULIN_EPS
+            ):
+                return self.ACTION_UNSAFE_UNDERDELIVERY
+
             return self.ACTION_SAFE
 
         # 6. Mahlzeitenbezogene Hyperglykämiewarnung
